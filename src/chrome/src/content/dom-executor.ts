@@ -119,7 +119,45 @@ export async function fetchFromPage(
   const resp = await fetch(url, {
     method, headers, body, credentials: 'include',
   });
+  if (!resp.ok) {
+    throw new Error(`Fetch failed: HTTP ${resp.status} for ${url}`);
+  }
+  const text = await resp.text();
   const contentType = resp.headers.get('content-type') ?? '';
-  if (contentType.includes('json')) return resp.json();
-  return resp.text();
+  // Trust the body over the label: a JSON payload served with a wrong or
+  // exotic content type (e.g. mislabelled feed+json) must still parse —
+  // returning it as a string makes the pipeline silently drop it (0 rows).
+  const trimmed = text.trim();
+  if (contentType.includes('json') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch (err) {
+      if (contentType.includes('json')) throw err;
+      return text;
+    }
+  }
+  return text;
+}
+
+/**
+ * Unwrap a fetch step's `dataPath` (dot-separated) to the array it points
+ * at. Throws — instead of returning [] — when the path is missing or not
+ * an array, so an upstream API shape change surfaces as an error rather
+ * than a silent 0-row success.
+ */
+export function unwrapDataPath(result: unknown, dataPath: string): unknown[] {
+  if (result == null || typeof result !== 'object' || Array.isArray(result)) {
+    throw new Error(`Fetch dataPath "${dataPath}": expected a JSON object response, got ${Array.isArray(result) ? 'array' : typeof result}`);
+  }
+  let nested: unknown = result;
+  for (const key of dataPath.split('.')) {
+    if (nested == null || typeof nested !== 'object' || !(key in (nested as Record<string, unknown>))) {
+      throw new Error(`Fetch dataPath "${dataPath}" not found in response (missing "${key}") — the API shape may have changed`);
+    }
+    nested = (nested as Record<string, unknown>)[key];
+  }
+  if (!Array.isArray(nested)) {
+    throw new Error(`Fetch dataPath "${dataPath}" is not an array in the response — the API shape may have changed`);
+  }
+  return nested;
 }

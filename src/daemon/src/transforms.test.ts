@@ -68,6 +68,18 @@ describe('json_unwrap', () => {
     const result = unwrap(null, { path: 'items' });
     expect(result).toEqual([]);
   });
+
+  it('parses a JSON-string input before unwrapping', () => {
+    // A fetch that returns its JSON body as text (mislabelled content
+    // type, older extension build) must not silently become 0 rows.
+    const result = unwrap('{"items":[{"id":1},{"id":2}]}', { path: 'items' });
+    expect(result).toEqual([{ id: 1 }, { id: 2 }]);
+  });
+
+  it('returns empty array for a non-JSON string input', () => {
+    const result = unwrap('<html>not json</html>', { path: 'items' });
+    expect(result).toEqual([]);
+  });
 });
 
 describe('split_metadata', () => {

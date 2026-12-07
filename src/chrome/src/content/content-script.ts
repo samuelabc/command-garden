@@ -1,6 +1,6 @@
 // src/content/content-script.ts
 import { isDomRequest, createDomResponse, type DomRequest } from '../messages.js';
-import { waitForSelector, extractData, extractHtml, extractTree, clickElement, clickAll, typeIntoElement, fetchFromPage } from './dom-executor.js';
+import { waitForSelector, extractData, extractHtml, extractTree, clickElement, clickAll, typeIntoElement, fetchFromPage, unwrapDataPath } from './dom-executor.js';
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!isDomRequest(message)) return false;
@@ -48,13 +48,8 @@ async function handleRequest(req: DomRequest): Promise<unknown> {
         p.url as string, p.method as string,
         p.headers as Record<string, string>, p.body as string,
       );
-      if (p.dataPath && result != null && typeof result === 'object' && !Array.isArray(result)) {
-        let nested: unknown = result;
-        for (const key of (p.dataPath as string).split('.')) {
-          if (nested == null || typeof nested !== 'object') return [];
-          nested = (nested as Record<string, unknown>)[key];
-        }
-        return Array.isArray(nested) ? nested : [];
+      if (p.dataPath) {
+        return unwrapDataPath(result, p.dataPath as string);
       }
       return result;
     }

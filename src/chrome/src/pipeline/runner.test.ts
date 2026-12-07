@@ -196,6 +196,50 @@ describe('PipelineRunner', () => {
     expect(result.data).toEqual([]);
   });
 
+  it('fetch step without as/dataPath fails loudly when the result is a wrapper object', async () => {
+    // Regression guard: an unwrapped { items: [...] } used to be dropped
+    // silently, producing ok:true with 0 rows (socket/security-news).
+    const adapter = mockAdapter({
+      executeInContent: vi.fn().mockResolvedValue({ items: [{ name: 'A' }] }),
+    });
+    const runner = new PipelineRunner(adapter);
+    const connector = makeConnector([
+      { step: 'navigate', url: 'https://example.com' },
+      { step: 'fetch', url: 'https://example.com/feed.json' },
+    ] as unknown as import('@commandgarden/shared').PipelineStep[]);
+    const result = await runner.run(connector, {});
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/dataPath|as:/);
+  });
+
+  it('fetch step without as/dataPath fails loudly when the result is a string', async () => {
+    const adapter = mockAdapter({
+      executeInContent: vi.fn().mockResolvedValue('{"items":[{"name":"A"}]}'),
+    });
+    const runner = new PipelineRunner(adapter);
+    const connector = makeConnector([
+      { step: 'navigate', url: 'https://example.com' },
+      { step: 'fetch', url: 'https://example.com/feed.json' },
+    ] as unknown as import('@commandgarden/shared').PipelineStep[]);
+    const result = await runner.run(connector, {});
+    expect(result.ok).toBe(false);
+    expect(result.error).toMatch(/string/);
+  });
+
+  it('fetch step with as: still stores a wrapper object as a var', async () => {
+    const adapter = mockAdapter({
+      executeInContent: vi.fn().mockResolvedValue({ items: [{ name: 'A' }] }),
+    });
+    const runner = new PipelineRunner(adapter);
+    const connector = makeConnector([
+      { step: 'navigate', url: 'https://example.com' },
+      { step: 'fetch', url: 'https://example.com/feed.json', as: 'feed' },
+    ] as unknown as import('@commandgarden/shared').PipelineStep[]);
+    const result = await runner.run(connector, {});
+    expect(result.ok).toBe(true);
+    expect(result.vars).toEqual({ feed: { items: [{ name: 'A' }] } });
+  });
+
   it('returns error result on step failure', async () => {
     const adapter = mockAdapter({
       navigateTab: vi.fn().mockRejectedValue(new Error('Tab error')),

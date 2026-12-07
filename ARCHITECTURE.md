@@ -154,6 +154,69 @@ never mixes with the user's browsing (extension v1.1.0+, requires the
   orphaned; `kept` entries survive until a 24 h TTL. Groups absent from
   the registry (the user's own, whatever their titles) are never touched.
 
+## Fetch-pipeline hardening (Security News fix, Dec 2026)
+
+The four Security News connectors (`socket/security-news`,
+`wiz/blog-security`, `tldrsec/newsletter`, `trailofbits/blog`) exposed a
+class of silent failures; the pipeline now fails loudly instead of
+returning `ok: true` with 0 rows:
+
+- **Root cause of the Socket outage was process staleness, not the
+  connector YAML**: the long-running daemon predated a rebuild and served
+  stale in-memory code/connectors. Probing each boundary (content-script
+  fetch → runner vars → WebSocket → daemon `json_unwrap` → map/filter)
+  showed every layer correct once restarted. Lesson: after a rebuild,
+  restart the daemon (and reload the extension) before debugging a
+  connector. The connector was still simplified to remove the fragile
+  boundary: Socket now unwraps its JSON Feed extension-side via
+  `dataPath: "items"` + `map`/`filter` (no `fetch … as:` var, no daemon
+  transform split).
+- **`fetchFromPage`** (`src/chrome/src/content/dom-executor.ts`) reads
+  the body as text and parses JSON whenever the body looks like JSON,
+  regardless of the content-type label (Socket serves
+  `application/feed+json`); it throws `Fetch failed: HTTP <status>` on
+  error responses instead of returning an error body as data.
+- **`unwrapDataPath`** (same file, used by the content script) throws
+  when a `dataPath` is missing or not an array — an upstream API shape
+  change is an error, not an empty feed.
+- **PipelineRunner fetch case**: without `as:`, a non-array fetch result
+  throws (`Fetch step returned <kind>, expected a JSON array of rows…`)
+  instead of being dropped.
+- **Daemon `json_unwrap`** parses a JSON-string input before unwrapping,
+  so a feed that arrives as text still yields rows.
+- **Site drift fixed in the same pass**: Wiz author bylines are taken
+  only from plain-text author links (avatar links wrap a `<picture>`
+  whose hidden `<noscript>` text polluted `authors` with markup,
+  deduped by name); Trail of Bits' RSS dropped `<category>` elements,
+  so `--tag` now fetches `https://blog.trailofbits.com/categories/<tag>/index.xml`
+  and labels rows with the category (unknown categories error with the
+  404 and the categories-index URL). tl;dr sec was verified healthy and
+  locked with a fixture.
+- Regression coverage: `src/chrome/src/pipeline/security-news-connectors.test.ts`
+  (live-shaped fixtures for all four sources), fetch/unwrap cases in
+  `dom-executor.test.ts`, non-array fetch cases in `runner.test.ts`, and
+  string-input cases in `src/daemon/src/transforms.test.ts`. Live proof:
+  3× `cg run` per connector plus the GUI journey in
+  `screenshots/security-news-fixed-30d.png` (Socket 10, Wiz 6,
+  tl;dr sec 2, Trail of Bits 1 in the 30-day window).
+
+## Substack archive API change (AI News, Dec 2026)
+
+`mtslive/archive` (an AI News source) broke the same week: Substack's
+`api/v1/archive` now rejects any `offset` parameter (and `limit` > 25)
+with HTTP 400, wraps results as `{ posts, nextCursor }`, and paginates
+with that opaque cursor. The connector (v1.2) drops `offset`, adds a
+URL-encoded `cursor` arg, unwraps via `dataPath: "posts"`, and caps
+limit guidance at 25; the new fetch hardening surfaces the API's 400 as
+a run error instead of an empty page. Regression coverage:
+`src/chrome/src/pipeline/mtslive-archive.test.ts` with
+`fixtures/mtslive-archive.api.json`; live proof includes a cursor
+page-2 run and the GUI journey in
+`screenshots/ai-news-mtslive-fixed-30d.png` (MTS: 4 posts in 30 days).
+Note the CLI's generic arg parser silently ignores unknown args, so a
+stale `--offset 12` command now quietly returns page 1 — documented in
+`DEVELOPMENT.md` rather than fixed platform-wide.
+
 Daemon addressing: the daemon honors `daemon.host` / `daemon.port` from
 `~/.commandgarden/config.yaml` (defaults `127.0.0.1:9091`). Clients resolve
 the same file via `resolveDaemonBaseUrl()` in `@commandgarden/shared` —
@@ -179,7 +242,11 @@ service worker via CDP (`Runtime.evaluate` on the service-worker target):
 
 ## Testing
 
-- Unit/integration: Vitest per workspace, `npm test` at root (~740 tests).
+- Unit/integration: Vitest per workspace, `npm test` at root
+  (shared 236, daemon 120, chrome 221, cli 126, app 75 after the
+  Dec 2026 news-connector fixes — root `npm test` is fully green;
+  a missing local `vitest` binary in any workspace is install
+  corruption, repaired by `npm install` against the lockfile).
   Every workspace restricts Vitest `include` to `src/**/*.test.ts` so stale
   `dist/` output is never collected.
 - E2E journeys verified for the Node work: global tarball install under

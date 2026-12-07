@@ -156,7 +156,7 @@ alice/role-list                read    alice.mercedes-benz.com      navigate, co
 every/newsletter               read    every.to                     navigate, js_evaluate
 gcs/kb-pages                   read    pages.i.mercedes-benz.com    navigate, dom_read, dom_write
 gcs/kb-content                 read    pages.i.mercedes-benz.com    navigate, dom_read
-socket/security-news           read    socket.dev                   navigate, cookie_read
+socket/security-news           read    socket.dev                   navigate, network_fetch
 wiz/blog-security              read    www.wiz.io                   navigate, js_evaluate
 tldrsec/newsletter             read    tldrsec.com                  navigate, js_evaluate
 trailofbits/blog               read    blog.trailofbits.com         navigate, js_evaluate
@@ -296,10 +296,11 @@ This connector retrieves a single GCS Knowledge Base page and converts it to Mar
 Four connectors power the **Security News** app page, fetching the latest posts from different sources:
 
 ```bash
-# Socket.dev blog feed (declarative fetch, no js_evaluate)
+# Socket.dev blog feed (declarative fetch + dataPath unwrap, no js_evaluate)
 cg run socket/security-news --format table
+cg run socket/security-news --tag "Security News" --format json
 
-# Wiz security blog (extracts from Next.js __NEXT_DATA__)
+# Wiz security blog (extracts posts from the rendered <article> DOM)
 cg run wiz/blog-security --format table
 
 # tl;dr sec newsletter (extracts from Remix __remixContext)
@@ -312,7 +313,11 @@ cg run trailofbits/blog --tag cryptography --format json
 
 The **tl;dr sec** connector navigates to `https://tldrsec.com/t/Newsletter` (a Beehiiv-hosted Remix app), reads the embedded `__remixContext` loader data, and extracts newsletter issues with title, slug, URL, publish date, excerpt, authors, and tags. Returns the first page of results (~12 issues).
 
-The **Trail of Bits** connector fetches the RSS 2.0 feed from `https://blog.trailofbits.com/index.xml`, parses the XML items, and returns blog posts with title, URL, publish date, a plain-text summary (truncated to 300 chars), and comma-separated tags. The optional `--tag` argument filters posts by tag (e.g. `cryptography`, `fuzzing`, `blockchain`).
+The **Trail of Bits** connector fetches the RSS 2.0 feed from `https://blog.trailofbits.com/index.xml`, parses the XML items, and returns blog posts with title, URL, publish date, and a plain-text summary (truncated to 300 chars). The main feed no longer carries `<category>` tags, so the optional `--tag` argument instead fetches that category's own feed (`https://blog.trailofbits.com/categories/<tag>/index.xml`, e.g. `cryptography`) and labels every row with it; an unknown category fails with an actionable 404 error.
+
+The **Socket** connector unwraps the JSON Feed (`https://socket.dev/api/blog/feed.json`) in the content script via `dataPath: "items"`, then maps/filters extension-side — no daemon-side transform split. (That split silently swallowed the feed as 0 rows in Dec 2026 when the daemon process predated a rebuild; the pipeline now fails loudly instead: `fetchFromPage` parses JSON bodies regardless of the content-type label and throws on HTTP errors, `unwrapDataPath` throws when the path is missing, and a `fetch` step without `as:`/`dataPath:` throws when its result is not a row array. The daemon-side `json_unwrap` transform likewise parses JSON-string inputs.)
+
+The **Wiz** connector reads the rendered tag-page DOM: each `<article>` gives title/slug, date, and excerpt. Author bylines come only from the plain-text author links — the matching avatar links wrap a `<picture>` whose hidden `<noscript>` text otherwise pollutes `authors` with image markup.
 
 > **Note:** `wiz/blog-security`, `tldrsec/newsletter`, and `trailofbits/blog` use `js_evaluate` (a high-risk capability) and must be approved before first use — see [Approving high-risk connectors](#approving-high-risk-connectors).
 
@@ -354,14 +359,17 @@ This connector scrapes blog posts from `https://every.to/newsletter`, extracting
 # Latest posts (default: 12)
 cg run mtslive/archive --format table
 
-# Retrieve more posts
+# Retrieve more posts (API maximum is 25)
 cg run mtslive/archive --limit 25 --format table
 
-# Paginate (skip first 12)
-cg run mtslive/archive --limit 12 --offset 12 --format json
+# Paginate with the opaque cursor (the API's nextCursor value, URL-encoded;
+# take it from a raw response of the archive endpoint — see below)
+cg run mtslive/archive --cursor "eyJwb3N0X2RhdGUiOiIyMDI2..." --format json
 ```
 
-This connector fetches blog posts from the MTS Substack archive (`https://mtslive.substack.com/api/v1/archive`) using the declarative `navigate → wait → fetch → map` pipeline with `cookie_read` capability — no `js_evaluate`. Returns title, subtitle, URL, publish date, word count, and reaction count.
+This connector fetches blog posts from the MTS Substack archive (`https://mtslive.substack.com/api/v1/archive`) using the declarative `navigate → wait → fetch → map` pipeline — no `js_evaluate`. Returns title, subtitle, URL, publish date, word count, and reaction count.
+
+> **Dec 2026 API change:** Substack's archive endpoint now rejects any `offset` parameter (and `limit` over 25) with HTTP 400, wraps results as `{ "posts": [...], "nextCursor": "..." }`, and paginates with that opaque cursor instead of offsets. The connector was updated accordingly (v1.2): `offset` was removed, `cursor` was added, and the wrapper is unwrapped via `dataPath: "posts"`. Because `--offset` no longer exists, old commands using it are silently treated as first-page requests by the CLI's generic arg parser — switch them to `--cursor`.
 
 ---
 

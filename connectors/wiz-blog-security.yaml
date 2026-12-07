@@ -1,6 +1,6 @@
 site: wiz
 name: blog-security
-version: "1.0"
+version: "1.1"
 description: "Latest security blog posts from Wiz — titles, excerpts, authors, tags, and publish dates"
 access: read
 

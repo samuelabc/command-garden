@@ -134,6 +134,15 @@ export class PipelineRunner {
               ctx.setVar(step.as, result);
             } else if (Array.isArray(result)) {
               ctx.setData(result as Record<string, unknown>[]);
+            } else {
+              // Without `as:`/`dataPath:` there is nowhere for a
+              // non-array result to go — dropping it here produced
+              // ok:true with 0 rows (socket/security-news, Dec 2026).
+              const kind = result === null ? 'null' : typeof result;
+              const hint = kind === 'object'
+                ? ' Use dataPath to unwrap the row array, or as: to store the response for a daemon transform.'
+                : '';
+              throw new Error(`Fetch step returned ${kind}, expected a JSON array of rows.${hint}`);
             }
             break;
           }

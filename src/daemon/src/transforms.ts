@@ -23,7 +23,13 @@ transforms.set('split_metadata', (input: unknown, options?: Record<string, unkno
 
 transforms.set('json_unwrap', (input: unknown, options?: Record<string, unknown>) => {
   const path = (options?.path as string) ?? '';
+  // A fetch may hand us the JSON body as a string (mislabelled content
+  // type, older extension build) — parse it instead of silently
+  // unwrapping to 0 rows.
   let current: unknown = input;
+  if (typeof current === 'string') {
+    try { current = JSON.parse(current) as unknown; } catch { return []; }
+  }
   for (const key of path.split('.')) {
     if (current == null || typeof current !== 'object') return [];
     current = (current as Record<string, unknown>)[key];

@@ -1,6 +1,6 @@
 site: mtslive
 name: archive
-version: "1.1"
+version: "1.2"
 description: "Latest blog posts from the MTS Substack archive"
 access: read
 
@@ -15,12 +15,14 @@ args:
     type: string
     required: false
     default: "12"
-    help: "Number of posts to retrieve (default: 12)"
-  - name: offset
+    pattern: "^(?:[1-9]|1[0-9]|2[0-5])$"
+    help: "Number of posts to retrieve, 1-25 (default: 12; the API rejects larger limits)"
+  - name: cursor
     type: string
     required: false
-    default: "0"
-    help: "Pagination offset (default: 0)"
+    default: ""
+    pattern: "^[A-Za-z0-9%._~=-]*$"
+    help: "URL-encoded pagination cursor (the API's nextCursor value; leave empty for the first page). The old offset arg was removed — the API now rejects it with HTTP 400."
 
 columns:
   - name: title
@@ -42,11 +44,14 @@ pipeline:
   - step: wait
     selector: "body"
     timeout: 30000
+  # Dec 2026: the archive API wraps results in { posts, nextCursor },
+  # rejects offset/limit>25 with HTTP 400, and paginates by cursor.
   - step: fetch
-    url: "https://mtslive.substack.com/api/v1/archive?sort=new&limit=${{ args.limit }}&offset=${{ args.offset }}"
+    url: "https://mtslive.substack.com/api/v1/archive?sort=new&limit=${{ args.limit }}&cursor=${{ args.cursor }}"
     method: "GET"
     headers:
       Accept: "application/json"
+    dataPath: "posts"
   - step: map
     fields:
       title: "${{ row.title }}"

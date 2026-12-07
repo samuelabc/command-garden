@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // src/content/dom-executor.test.ts
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { waitForSelector, extractData, clickElement, clickAll, extractTree, typeIntoElement, fetchFromPage } from './dom-executor.js';
+import { waitForSelector, extractData, clickElement, clickAll, extractTree, typeIntoElement, fetchFromPage, unwrapDataPath } from './dom-executor.js';
 
 describe('waitForSelector', () => {
   beforeEach(() => { document.body.innerHTML = ''; });
@@ -252,8 +252,10 @@ describe('typeIntoElement', () => {
 });
 
 describe('fetchFromPage', () => {
-  function mockFetch(body: string, contentType: string) {
+  function mockFetch(body: string, contentType: string, init?: { ok?: boolean; status?: number }) {
     globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: init?.ok ?? true,
+      status: init?.status ?? 200,
       headers: { get: (h: string) => h.toLowerCase() === 'content-type' ? contentType : null },
       json: () => Promise.resolve(JSON.parse(body)),
       text: () => Promise.resolve(body),
@@ -282,5 +284,43 @@ describe('fetchFromPage', () => {
     mockFetch('<html>hello</html>', 'text/html');
     const result = await fetchFromPage('https://example.com/page');
     expect(result).toBe('<html>hello</html>');
+  });
+
+  it('parses a JSON body even when the server mislabels the content type', async () => {
+    // e.g. a JSON feed served as text/plain — trusting the label alone
+    // returns a string, which the pipeline silently drops (0 rows).
+    mockFetch('{"items":[1,2]}', 'text/plain');
+    const result = await fetchFromPage('https://example.com/feed.json');
+    expect(result).toEqual({ items: [1, 2] });
+  });
+
+  it('parses a JSON array body with a non-JSON content type', async () => {
+    mockFetch('[{"id":1}]', 'application/octet-stream');
+    const result = await fetchFromPage('https://example.com/api');
+    expect(result).toEqual([{ id: 1 }]);
+  });
+
+  it('throws with the HTTP status on error responses instead of returning an error body', async () => {
+    mockFetch('{"errors":[{"msg":"Invalid value"}]}', 'application/json', { ok: false, status: 400 });
+    await expect(fetchFromPage('https://example.com/api')).rejects.toThrow(/400/);
+  });
+});
+
+describe('unwrapDataPath', () => {
+  it('extracts a nested array by dot path', () => {
+    expect(unwrapDataPath({ items: [{ id: 1 }] }, 'items')).toEqual([{ id: 1 }]);
+    expect(unwrapDataPath({ data: { results: [1, 2] } }, 'data.results')).toEqual([1, 2]);
+  });
+
+  it('throws an actionable error when the path is missing', () => {
+    expect(() => unwrapDataPath({ other: [] }, 'items')).toThrow(/items/);
+  });
+
+  it('throws when the value at the path is not an array', () => {
+    expect(() => unwrapDataPath({ items: 'nope' }, 'items')).toThrow(/not an array/);
+  });
+
+  it('throws when the result is not an object', () => {
+    expect(() => unwrapDataPath('{"items":[]}', 'items')).toThrow(/expected a JSON object/);
   });
 });

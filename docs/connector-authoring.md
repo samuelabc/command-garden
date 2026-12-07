@@ -178,7 +178,7 @@ admins: "${{ row.admins }}"
 
 ### Always set `Accept: application/json`
 
-Without an explicit `Accept` header, some APIs perform content negotiation and may return HTML or other formats. When `fetchFromPage` receives a non-JSON content type, it returns the body as a string. The pipeline runner checks `Array.isArray(result)` — a string fails this check, and the data is silently dropped (0 rows, no error).
+Without an explicit `Accept` header, some APIs perform content negotiation and may return HTML or other formats. `fetchFromPage` parses the body as JSON whenever it looks like JSON (regardless of the content-type label) and throws on HTTP error statuses; a `fetch` step without `as:`/`dataPath:` then throws if the result is not a row array. So a non-JSON or error response now fails the run with a descriptive error instead of silently returning 0 rows — still set the header so the API knows what you want.
 
 ```yaml
 # BAD — may get non-JSON response
@@ -205,7 +205,7 @@ If the API returns a wrapper object instead of a plain array (e.g., `{ "results"
   dataPath: "results"
 ```
 
-The `dataPath` supports dot-separated paths for deeply nested responses (e.g., `dataPath: "data.results"`). If the path doesn't resolve to an array, the pipeline data remains empty (0 rows, no error).
+The `dataPath` supports dot-separated paths for deeply nested responses (e.g., `dataPath: "data.results"`). If the path doesn't resolve to an array, the run fails with an actionable error naming the path — treat that as an upstream API shape change, not an empty result.
 
 Alternatively, use `as` to capture the full response as a variable for manual handling in subsequent steps.
 
@@ -294,10 +294,10 @@ Connectors in `connectors/` (monorepo root) are **built-in** — they ship with 
 
 | Pitfall | Symptom | Fix |
 |---|---|---|
-| Missing `Accept: application/json` | 0 rows, no error | Add `headers: { Accept: "application/json" }` to fetch step |
+| Missing `Accept: application/json` | Fetch returns HTML/error body; run fails with an HTTP or not-an-array error | Add `headers: { Accept: "application/json" }` to fetch step |
 | Wrong expression scope in map | All values show `"undefined"` | Use `${{ row.field }}`, not `${{ field }}` |
 | Edited source YAML but didn't rebuild | Old behavior persists | Run `npm run build` then restart daemon |
 | Rebuilt extension but didn't reload in Chrome | Old extension code runs | Reload at `chrome://extensions` |
-| API returns wrapper object, not array | 0 rows, no error | Use `as: "response"` and handle nested array |
+| API returns wrapper object, not array | Run fails: fetch returned object, expected a JSON array | Use `dataPath: "items"` (or the wrapper's row-array key), or `as:` + a daemon `json_unwrap` transform |
 | Field name casing mismatch | Some values `"undefined"` | Check actual API response field names (case-sensitive) |
 | IIFE wrapper in `js_evaluate` eval file | 0 rows, no error | `evaluateInPage` wraps code in `AsyncFunction` — a `return` inside an IIFE exits the inner function, not the outer one. Write bare top-level code with `return`, no `(function(){ ... })()` wrapper |

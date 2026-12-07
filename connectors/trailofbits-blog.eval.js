@@ -1,7 +1,18 @@
 const tagFilter = '${{ args.tag }}';
 
-const resp = await fetch('https://blog.trailofbits.com/index.xml');
-if (!resp.ok) throw new Error('Failed to fetch RSS feed: ' + resp.status);
+// The main RSS feed no longer carries <category> elements, so in-feed
+// tag filtering matches nothing. Category feeds are the live taxonomy:
+// https://blog.trailofbits.com/categories/<tag>/index.xml (404 if unknown).
+const feedUrl = tagFilter
+  ? 'https://blog.trailofbits.com/categories/' + encodeURIComponent(tagFilter.toLowerCase()) + '/index.xml'
+  : 'https://blog.trailofbits.com/index.xml';
+
+const resp = await fetch(feedUrl);
+if (!resp.ok) {
+  throw new Error(tagFilter
+    ? 'Trail of Bits has no category "' + tagFilter + '" (HTTP ' + resp.status + ' from ' + feedUrl + ') — check the category slug at https://blog.trailofbits.com/categories/'
+    : 'Failed to fetch RSS feed: ' + resp.status);
+}
 
 const xml = await resp.text();
 const doc = new DOMParser().parseFromString(xml, 'application/xml');
@@ -13,10 +24,11 @@ const items = doc.querySelectorAll('item');
 
 const rows = [];
 for (const item of items) {
+  // Older feeds carried <category> tags; keep them when present, and
+  // label category-feed rows with the requested category otherwise.
   const categories = Array.from(item.querySelectorAll('category'));
-  const tags = categories.map(c => (c.textContent || '').trim()).filter(Boolean).join(', ');
-
-  if (tagFilter && !tags.toLowerCase().split(', ').some(t => t === tagFilter.toLowerCase())) continue;
+  const feedTags = categories.map(c => (c.textContent || '').trim()).filter(Boolean).join(', ');
+  const tags = feedTags || tagFilter.toLowerCase();
 
   const title = (item.querySelector('title')?.textContent ?? '').trim();
   const url = (item.querySelector('link')?.textContent ?? '').trim();

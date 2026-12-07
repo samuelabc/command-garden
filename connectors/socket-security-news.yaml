@@ -1,6 +1,6 @@
 site: socket
 name: security-news
-version: "1.0"
+version: "1.1"
 description: "Latest security news from Socket.dev blog"
 access: read
 
@@ -9,7 +9,6 @@ domains:
 capabilities:
   - navigate
   - network_fetch
-  - daemon_transform
 
 args:
   - name: tag
@@ -38,18 +37,15 @@ pipeline:
   - step: wait
     selector: "body"
     timeout: 30000
+  # dataPath unwraps the JSON Feed in the content script, so rows flow
+  # back as pipeline data directly — no daemon-side transform split
+  # (that boundary silently swallowed the feed as 0 rows in Dec 2026).
   - step: fetch
     url: "https://socket.dev/api/blog/feed.json"
     method: "GET"
     headers:
       Accept: "application/json"
-    as: "feed"
-  - step: transform
-    type: json_unwrap
-    input: feed
-    as: _data
-    options:
-      path: "items"
+    dataPath: "items"
   - step: map
     fields:
       title: "${{ row.title }}"

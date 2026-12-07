@@ -22,11 +22,20 @@ return Array.from(articles).map((article) => {
   const excerptEl = article.querySelector('p[class*="line-clamp"]');
   const excerpt = excerptEl ? excerptEl.textContent.trim() : '';
 
+  // Each author link appears twice: an avatar link (wrapping a <picture>;
+  // its textContent is the hidden <noscript> fallback markup, not a name)
+  // and the plain-text byline link. Keep only clean byline names, deduped.
   const authorLinks = article.querySelectorAll('a[href^="/authors/"]');
-  const authors = Array.from(authorLinks)
-    .map((a) => a.textContent.trim())
-    .filter(Boolean)
-    .join(', ');
+  const seenAuthors = new Set();
+  const authorNames = [];
+  for (const a of authorLinks) {
+    if (a.querySelector('img, picture')) continue;
+    const name = a.textContent.trim().replace(/\s+/g, ' ');
+    if (!name || name.includes('<') || seenAuthors.has(name)) continue;
+    seenAuthors.add(name);
+    authorNames.push(name);
+  }
+  const authors = authorNames.join(', ');
 
   return { title, slug, url, publishedAt, excerpt, authors, tags: '' };
 });
