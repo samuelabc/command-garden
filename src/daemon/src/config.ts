@@ -12,7 +12,7 @@ export const configSchema = z.object({
   daemon: z.object({
     port: z.number().int().min(1024).max(65535).default(9091),
     host: z.string().default('127.0.0.1'),
-  }).default({}),
+  }).prefault({}),
   security: z.object({
     extensionId: z.string().default(''),
     highRiskCapabilities: z.array(z.string()).default(['js_evaluate', 'cdp_attach', 'state_mutate', 'network_egress']),
@@ -32,17 +32,17 @@ export const configSchema = z.object({
     approvalRequired: z.array(z.string()).default([]),
     autoApproveConnectors: z.array(z.string()).default([]),
     approvalTimeoutMs: z.number().int().positive().default(120_000),
-  }).default({}),
+  }).prefault({}),
   connectors: z.object({
     paths: z.array(z.string()).default([BUNDLED_CONNECTORS_DIR, '~/.commandgarden/connectors']),
-  }).default({}),
+  }).prefault({}),
   audit: z.object({
     retentionDays: z.number().int().positive().default(90),
     dbPath: z.string().default('~/.commandgarden/audit.db'),
-  }).default({}),
+  }).prefault({}),
   output: z.object({
     defaultFormat: z.enum(['table', 'json', 'csv']).default('table'),
-  }).default({}),
+  }).prefault({}),
 });
 
 export type DaemonConfig = z.infer<typeof configSchema>;

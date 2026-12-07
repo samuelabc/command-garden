@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-test:
+    name: Node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install (clean, lockfile-pinned)
+        run: npm ci
+
+      - name: Build all workspaces
+        run: npm run build
+
+      - name: Test all workspaces
+        run: npm test
+
+      - name: CLI smoke test
+        shell: bash
+        run: node src/cli/dist/main.js --version
+
+      - name: Installer wrapper symlink test (POSIX)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: ./installer/scripts/test-cg-wrapper.sh
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install (clean, lockfile-pinned)
+        run: npm ci
+
+      # Full audit (not --omit=dev): the GUI's React/router code is bundled
+      # into dist/client at build time even though it lives in
+      # devDependencies, so dev-only findings still ship to users.
+      # Fail on high/critical; moderates stay visible in the log.
+      - name: Audit all dependencies
+        run: npm audit --audit-level=high

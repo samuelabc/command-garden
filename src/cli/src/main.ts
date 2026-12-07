@@ -4,7 +4,7 @@ import { join, dirname, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { DaemonClient, readToken } from '@commandgarden/shared';
+import { DaemonClient, readToken, assertSupportedNode } from '@commandgarden/shared';
 import { resolveScript, resolveNodeBinary } from './resolve-script.js';
 import { parseDuration } from './duration.js';
 import type { OutputFormat } from './formatters.js';
@@ -18,6 +18,8 @@ import { executeConfigShow, executeConfigSet, executeConfigApprove, executeConfi
 import { executeGuiStart, executeGuiStop, executeGuiStatus } from './commands/gui-cmd.js';
 import { executeUp, executeDown } from './commands/up-down.js';
 import { executeExtensionSetup } from './commands/extension-cmd.js';
+
+assertSupportedNode('cg');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -63,7 +65,7 @@ function createClient(): DaemonClient {
 const program = new Command();
 program
   .name('commandgarden')
-  .version(CLI_VERSION)
+  .version(`${CLI_VERSION} (node ${process.version})`)
   .description('Enterprise browser automation CLI');
 
 // --- run ---

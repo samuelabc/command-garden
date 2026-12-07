@@ -37,8 +37,8 @@ The **App Server** (`:9092`) is the GUI's backend — it proxies daemon calls, e
 
 ## Prerequisites
 
-- **Node.js** >= 20
-- **npm** >= 9 (with workspaces support)
+- **Node.js** 22, 24, or 26 (LTS lines only — Node 20/25 are end-of-life and the CLI refuses to start on unsupported versions; `.nvmrc` pins 26, CI tests all three)
+- **npm** >= 10 (with workspaces support)
 - **Chrome** or **Chromium** (for sideloading the extension)
 
 ---

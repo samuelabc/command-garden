@@ -5,10 +5,13 @@ set -euo pipefail
 
 echo "Uninstalling commandGarden..."
 
-# Stop running services (tolerate failure if not running)
+# Stop running services (tolerate failure if not running).
+# Try the symlink first, then the real wrapper directly — an old, broken
+# symlinked wrapper must not leave the daemon running after uninstall.
 if [ -L /usr/local/bin/cg ]; then
   /usr/local/bin/cg down 2>/dev/null || true
-elif [ -x "/Applications/commandGarden.app/Contents/Resources/bin/cg" ]; then
+fi
+if [ -x "/Applications/commandGarden.app/Contents/Resources/bin/cg" ]; then
   /Applications/commandGarden.app/Contents/Resources/bin/cg down 2>/dev/null || true
 fi
 

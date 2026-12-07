@@ -114,3 +114,12 @@ export {
   DaemonHttpError,
   readToken,
 } from './daemon-client.js';
+
+// Supported Node.js runtime versions
+export {
+  SUPPORTED_NODE_MAJORS,
+  parseNodeMajor,
+  isSupportedNodeVersion,
+  unsupportedNodeMessage,
+  assertSupportedNode,
+} from './node-version.js';

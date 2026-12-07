@@ -11,7 +11,7 @@ Produces a `.pkg` installer wrapped in a `.dmg` that installs commandGarden as a
 ### Prerequisites (build machine only)
 
 - macOS 12+
-- Node.js 20+ and npm (for building the workspace packages)
+- Node.js 22, 24, or 26 (LTS) and npm (for building the workspace packages)
 - `rsvg-convert` (from librsvg) — for icon generation. Install via `brew install librsvg`
 - Xcode Command Line Tools (`xcode-select --install`)
 
@@ -54,7 +54,7 @@ What end users experience after receiving the `.dmg`:
 After building and installing, verify:
 
 - [ ] `/Applications/commandGarden.app` exists
-- [ ] `/usr/local/bin/cg` symlink exists and runs (`cg --version`)
+- [ ] `/usr/local/bin/cg` symlink exists and runs (`cg --version`) — also covered automatically by `verify.sh`
 - [ ] Double-clicking app opens browser to the GUI
 - [ ] If daemon fails to start, an AppleScript dialog appears with error details
 - [ ] App has the correct icon in Finder and Launchpad (green "cG" on black circle)
@@ -119,6 +119,14 @@ The `/usr/local/bin/cg` symlink may not have been created. Reinstall the .pkg or
 ```bash
 sudo ln -sf /Applications/commandGarden.app/Contents/Resources/bin/cg /usr/local/bin/cg
 ```
+
+### `cg` fails with "/usr/local/runtime/node: No such file or directory"
+
+Fixed in v3.6.0: the wrapper script now resolves the `/usr/local/bin/cg` symlink before locating the bundled runtime (older builds resolved paths from the symlink's directory and could never start). Reinstall with the latest .pkg. `verify.sh` covers this by invoking `cg --version` through a symlink, and `installer/scripts/test-cg-wrapper.sh` unit-tests the resolution.
+
+### Bundled Node.js runtime
+
+The bundled runtime version is pinned once in `installer/download-node.sh` (`NODE_VERSION`, currently Node 26 LTS). The download is verified against the official `SHASUMS256.txt` (mandatory; GPG signature checked when the Node release key is in your keyring), and the script warns if the pin is behind the latest LTS patch. Installer users only get Node security patches via app updates, so bump the pin on every release. System Node / `nvm` has no effect on the installed app — check `cg --version` (it prints the running Node version) when diagnosing.
 
 ### Icon not showing
 
@@ -190,7 +198,7 @@ Produces a per-user `.exe` installer via Inno Setup. Installs to `%LOCALAPPDATA%
 ### Prerequisites (build machine only)
 
 - macOS or Linux (cross-compiles via Docker)
-- Node.js 20+ and npm
+- Node.js 22, 24, or 26 (LTS) and npm
 - Docker Desktop (for running `amake/innosetup` to compile the `.iss` script)
 - `rsvg-convert` + ImageMagick (for `.ico` generation). Install via `brew install librsvg imagemagick`
 

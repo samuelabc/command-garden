@@ -1,4 +1,27 @@
 #!/bin/bash
-# CLI wrapper script — invokes bundled Node with the CLI entry point
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
+# CLI wrapper script — invokes bundled Node with the CLI entry point.
+#
+# This script is normally reached through a symlink:
+#   /usr/local/bin/cg -> /Applications/commandGarden.app/Contents/Resources/bin/cg
+# (created by installer/macos/scripts/postinstall). $0 therefore points at
+# the symlink's directory (/usr/local/bin), NOT at this script's real home.
+# Resolve the symlink chain first, otherwise we look for the bundled runtime
+# at /usr/local/runtime/node and fail with "No such file or directory" on
+# every machine, regardless of the system Node version.
+SOURCE="$0"
+while [ -L "$SOURCE" ]; do
+  LINK_DIR="$(cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  case "$SOURCE" in
+    /*) ;;
+    *) SOURCE="$LINK_DIR/$SOURCE" ;;
+  esac
+done
+DIR="$(cd -P "$(dirname "$SOURCE")/.." >/dev/null 2>&1 && pwd)"
+
+if [ ! -x "$DIR/runtime/node" ]; then
+  echo "cg: bundled Node runtime not found at $DIR/runtime/node" >&2
+  echo "cg: the commandGarden installation appears to be incomplete — please reinstall." >&2
+  exit 1
+fi
 exec "$DIR/runtime/node" "$DIR/app/cli/dist/main.js" "$@"

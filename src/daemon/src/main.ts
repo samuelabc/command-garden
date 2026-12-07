@@ -1,7 +1,7 @@
 // src/main.ts
 import { join } from 'node:path';
 import { homedir, userInfo } from 'node:os';
-import { createAuditEvent } from '@commandgarden/shared';
+import { createAuditEvent, assertSupportedNode } from '@commandgarden/shared';
 import { loadConfig, expandHome } from './config.js';
 import { generateSessionToken, writeSessionToken } from './auth.js';
 import { AuditStore } from './audit-store.js';
@@ -10,6 +10,8 @@ import { WsRelay } from './ws-relay.js';
 import { createServer } from './server.js';
 
 async function main() {
+  assertSupportedNode('commandGarden daemon');
+
   const cgHome = join(homedir(), '.commandgarden');
   const configPath = join(cgHome, 'config.yaml');
   const config = loadConfig(configPath);

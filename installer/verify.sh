@@ -87,6 +87,31 @@ if [ -x "$RES/runtime/node" ] && [ -f "$RES/app/cli/dist/main.js" ]; then
   fi
 fi
 
+# Test cg through a symlink — this is how users actually invoke it
+# (/usr/local/bin/cg -> .../Resources/bin/cg, created by postinstall).
+# The wrapper must resolve the symlink before locating runtime/node;
+# running runtime/node directly (above) cannot catch that regression.
+if [ -x "$RES/bin/cg" ]; then
+  LINK_TMP="$(mktemp -d)"
+  ln -s "$RES/bin/cg" "$LINK_TMP/cg"
+  LINK_VERSION="$("$LINK_TMP/cg" --version 2>/dev/null || echo "")"
+  rm -rf "$LINK_TMP"
+  if [ -n "$LINK_VERSION" ]; then
+    echo "  OK: cg --version via symlink = $LINK_VERSION"
+  else
+    echo "FAIL: cg --version via symlink returned empty (wrapper symlink resolution broken)"
+    ERRORS=$((ERRORS + 1))
+  fi
+fi
+
+# Wrapper symlink-resolution unit test (fake bundle, no runtime deps needed)
+if ! "$SCRIPT_DIR/scripts/test-cg-wrapper.sh" >/dev/null 2>&1; then
+  echo "FAIL: installer/scripts/test-cg-wrapper.sh"
+  ERRORS=$((ERRORS + 1))
+else
+  echo "  OK: cg wrapper symlink-resolution test"
+fi
+
 echo ""
 if [ $ERRORS -eq 0 ]; then
   echo "=== All checks passed ==="

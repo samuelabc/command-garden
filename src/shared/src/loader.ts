@@ -35,7 +35,7 @@ export function parseConnectorYaml(yamlContent: string): LoadResult {
       error: {
         code: 'SCHEMA_VALIDATION_ERROR',
         message: 'Connector YAML does not match schema',
-        details: result.error.issues.map((i: { path: (string | number)[]; message: string }) => `${i.path.join('.')}: ${i.message}`),
+        details: result.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
       },
     };
   }

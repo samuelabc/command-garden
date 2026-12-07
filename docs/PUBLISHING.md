@@ -35,7 +35,7 @@ npm publish --access public
 ## Prerequisites
 
 - macOS 12+ (required for `pkgbuild` / `hdiutil`)
-- Node.js >= 20 and npm
+- Node.js 22, 24, or 26 (LTS; see the support policy in `ARCHITECTURE.md`) and npm
 - GitHub CLI (`gh`) — authenticated (`gh auth login`)
 - Docker Desktop — running (for Windows installer cross-compilation)
 - `rsvg-convert` (`brew install librsvg`) — for macOS icon generation
