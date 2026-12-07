@@ -287,7 +287,7 @@ function Layout() {
           </div>
         </div>
       </aside>
-      <main className="flex-1 p-4 pt-14 md:pt-5 md:p-5 md:ml-56">
+      <main className="flex-1 min-w-0 p-4 pt-14 md:pt-5 md:p-5 md:ml-56">
         <Outlet />
       </main>
     </div>

@@ -175,5 +175,5 @@ export interface AuditEvent {
   capabilities?: string[];
   rowCount?: number;
   columns?: string[];
-  steps?: { step: string; capability: string; durationMs: number; error?: string }[];
+  steps?: { step: string; index: number; capabilities: string[]; durationMs: number; error?: string }[];
 }

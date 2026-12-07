@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Terminal, Globe, FileText, Server, Shield, Database, Layout, Clock, DoorOpen, BookOpen, Newspaper, KeyRound, Library, ArrowRight, Lock, Eye, Fingerprint, ScrollText, CheckCircle2, XCircle, AlertCircle } from 'lucide-react';
+import { Terminal, Globe, FileText, Server, Shield, Database, Layout, Clock, DoorOpen, BookOpen, Newspaper, KeyRound, UserCheck, Sparkles, GraduationCap, ArrowRight, Lock, Eye, Fingerprint, ScrollText, CheckCircle2, XCircle, AlertCircle } from 'lucide-react';
 import { Badge } from '../components/Badge';
 
 /* ─── tiny helpers ─────────────────────────────────────────── */
@@ -214,7 +214,7 @@ export default function Overview() {
             <div>
               <h3 className="font-display font-semibold mb-1">Reuse your browser session</h3>
               <p className="text-sm opacity-70 max-w-[60ch] leading-relaxed">
-                A Chrome extension runs inside your already-authenticated browser. No separate login, no stored credentials.
+                A Chrome extension runs inside your already-authenticated browser. No separate login, and no site credentials are stored.
               </p>
             </div>
           </div>
@@ -390,10 +390,10 @@ export default function Overview() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-6">
           {[
-            { icon: Terminal, title: 'CLI', mono: 'cg', desc: 'Agent entry point. One command in, JSON out.' },
+            { icon: Terminal, title: 'CLI', mono: 'cg', desc: 'Agent entry point. One command in, structured data out (table, JSON, or CSV).' },
             { icon: Server, title: 'Daemon', mono: ':9091', desc: 'Validates auth and capabilities, loads connectors, writes audit log.' },
             { icon: Globe, title: 'Extension', mono: 'MV3', desc: 'Runs inside your authenticated Chrome. Accesses cookies and page data.' },
-            { icon: FileText, title: 'Connectors', mono: 'YAML', desc: 'Declarative pipelines: navigate → wait → extract → map. No code execution.' },
+            { icon: FileText, title: 'Connectors', mono: 'YAML', desc: 'Declarative pipelines: navigate → wait → extract → map. JavaScript (js_evaluate) only when a connector declares it.' },
             { icon: Database, title: 'Audit Log', mono: 'SQLite', desc: 'Every execution logged: connector, domains, timing, approvals.' },
             { icon: Layout, title: 'GUI', mono: ':9092', desc: 'Human entry point. App pages, connector browsing, and config management.' },
           ].map(({ icon: Icon, title, mono, desc }) => (
@@ -423,21 +423,26 @@ export default function Overview() {
 
       {/* ── Section 5: Built-in Apps ────────────────────────── */}
       <section id="why-apps" className="py-16 border-b border-base-300 scroll-mt-4">
-        <SectionKicker>Six apps built on the bundled connectors</SectionKicker>
+        <SectionKicker>Nine apps built on the bundled connectors</SectionKicker>
         <h2 className="font-display text-xl font-bold uppercase tracking-[0.06em] mb-4">Built-in Apps</h2>
         <p className="text-sm opacity-70 max-w-[65ch] leading-relaxed mb-8">
-          commandGarden ships with app pages for timesheets, meeting rooms, dev journals, and security feeds. Each runs on your local machine using your browser session.
+          commandGarden ships with app pages for timesheets, meeting rooms, dev journals, role lookups, pending
+          training, TokenMaster client hygiene, and security and AI news feeds. Each runs on your local machine
+          using your browser session. The connector shown on each card is the main one it runs; several apps
+          combine a few.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           {([
-            { icon: Clock, title: 'Time Tracking', tag: 'Administrative', desc: 'Monthly report with project breakdown and summary cards', route: '/apps/timetracking', cmd: 'timetracking/report' },
+            { icon: Clock, title: 'Time Tracking', tag: 'Administrative', desc: 'Monthly report with project breakdown, goals, and summary cards', route: '/apps/timetracking', cmd: 'timetracking/report' },
             { icon: DoorOpen, title: 'Room Availability', tag: 'Administrative', desc: 'Meeting room free/busy from Outlook Scheduling Assistant', route: '/apps/rooms', cmd: 'teams/room-availability' },
-            { icon: BookOpen, title: 'Dev Journal', tag: 'Productivity', desc: 'Auto-generated daily journal from Git commits and Jira tickets', route: '/apps/journal', cmd: 'ado/git-commits' },
-            { icon: Newspaper, title: 'Security News', tag: 'Security', desc: 'Aggregated feed from Socket.dev, Wiz, and tl;dr sec', route: '/apps/security-news', cmd: 'socket/security-news' },
+            { icon: BookOpen, title: 'Dev Journal', tag: 'Productivity', desc: 'Weekly journal assembled from timetracking, meetings, Jira, Git, and pending training', route: '/apps/journal', cmd: 'ado/git-commits' },
+            { icon: UserCheck, title: 'Roles', tag: 'Productivity', desc: "Look up a user's Alice role assignments plus their UIS identity, department, groups, and scopes", route: '/apps/roles', cmd: 'alice/role-list' },
+            { icon: GraduationCap, title: 'Pending Training', tag: 'Productivity', desc: 'Mandatory Saba training items with due dates and overdue flags; also a Dev Journal source', route: '/apps/saba', cmd: 'saba/pending-training' },
             { icon: KeyRound, title: 'Trusted Peer Expiry', tag: 'Productivity', desc: 'TokenMaster client trust relationships with expiry tracking', route: '/apps/trusted-peer-expiry', cmd: 'tokenmaster/clients-list' },
             { icon: Lock, title: 'Client Secret Rotation', tag: 'Productivity', desc: 'TokenMaster client secret age overview with rotation tracking', route: '/apps/client-secret-rotation', cmd: 'tokenmaster/client-details' },
-            { icon: Library, title: 'GCS Knowledge Base', tag: 'Security', desc: 'Browse and read internal security docs, converted to Markdown', route: null as string | null, cmd: 'gcs/kb-pages' },
+            { icon: Newspaper, title: 'Security News', tag: 'Intelligence', desc: 'Aggregated feed from Socket.dev, Wiz, tl;dr sec, and Trail of Bits', route: '/apps/security-news', cmd: 'socket/security-news' },
+            { icon: Sparkles, title: 'AI News', tag: 'Intelligence', desc: "Aggregated posts from Simon Willison's blog, Every, and MTS Live", route: '/apps/ai-news', cmd: 'simonwillison/blog' },
           ]).map(({ icon: Icon, title, tag, desc, route, cmd }) => (
             <div key={title} className="border border-base-300 p-4">
               <div className="flex items-start gap-3 mb-2">
@@ -462,7 +467,11 @@ export default function Overview() {
           ))}
         </div>
         <p className="text-xs opacity-40 mt-4 max-w-[65ch]">
-          Each app page combines multiple connector calls into a single view. The GUI handles layout and caching; the connectors provide the raw data.
+          Several app pages combine multiple connector calls into a single view. The GUI handles layout and
+          caching; the connectors provide the raw data. Two bundled connectors have no app page: the GCS Knowledge
+          Base index (<span className="font-mono">gcs/kb-pages</span>) and page reader (
+          <span className="font-mono">gcs/kb-content</span>, which returns one page as Markdown). Run those from the
+          CLI, or from the generic Connectors page like any other connector.
         </p>
       </section>
 
@@ -508,8 +517,8 @@ export default function Overview() {
             </div>
             <div className="space-y-3 mb-4">
               {[
-                { step: 'Load skill', cmd: 'cg skill loaded' },
-                { step: 'Check status', cmd: 'cg daemon status → ready' },
+                { step: 'Verify readiness', cmd: 'cg daemon status → running + extension connected' },
+                { step: 'Start if needed', cmd: 'cg up' },
                 { step: 'Discover', cmd: 'cg list → available connectors' },
                 { step: 'Inspect', cmd: 'cg inspect timetracking/report → args, columns' },
                 { step: 'Run', cmd: 'cg run timetracking/report --format json' },
@@ -527,7 +536,9 @@ export default function Overview() {
               ))}
             </div>
             <p className="text-xs opacity-50 ml-[1.875rem]">
-              Same JSON, same schema as the human path.
+              Agents follow the bundled <span className="font-mono">cg</span> skill, which prescribes exactly this
+              sequence and always runs with <span className="font-mono">--format json</span>. Same rows, same schema
+              as the human path.
             </p>
           </div>
         </div>
@@ -539,19 +550,19 @@ export default function Overview() {
         <SectionKicker>Touching enterprise data means no shortcuts</SectionKicker>
         <h2 className="font-display text-xl font-bold uppercase tracking-[0.06em] mb-4">Security</h2>
         <p className="text-sm opacity-70 max-w-[65ch] leading-relaxed mb-8">
-          This tool has access to your cookies and session tokens. That's a lot of trust, so the defaults are locked down. You have to open things up explicitly.
+          This tool runs inside the browser sessions you are already signed in to, cookies included. That's a lot of trust, so the defaults are locked down. You have to open things up explicitly.
         </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8">
           {[
-            { icon: Lock, title: 'No credentials stored', desc: 'Reuses session cookies already in Chrome. Nothing stored on disk, nothing sent externally.' },
-            { icon: Shield, title: 'Domain-scoped permissions', desc: 'Connectors declare allowed domains. Undeclared domains are blocked by the daemon.' },
-            { icon: Eye, title: 'Capability gating', desc: 'Each step requires declared capabilities. High-risk ops (js_evaluate, cdp_attach, state_mutate, network_egress) need per-capability approval.' },
-            { icon: Fingerprint, title: 'Step-by-step approval', desc: 'Sensitive operations pause for confirmation. Approve in CLI or via Chrome notification.' },
-            { icon: Server, title: 'Local-only processing', desc: 'Daemon on :9091, app server on :9092. Bound to localhost. No network exposure.' },
-            { icon: FileText, title: 'Declarative connectors', desc: 'Pure YAML pipelines. No JavaScript evaluation unless explicitly declared and approved.' },
-            { icon: ScrollText, title: 'Audit-or-fail', desc: 'Every execution logged to SQLite. Domains, timing, approvals, row counts. If audit fails, commands are blocked.' },
-            { icon: Database, title: 'Per-session auth', desc: 'Session token generated on startup with owner-only permissions. Extension verifies its own ID per message.' },
+            { icon: Lock, title: 'No site credentials stored', desc: 'Reuses the Chrome session you are already signed in with. Site passwords are never handled, and cookie values stay in memory for the run. GUI pages may cache returned data locally.' },
+            { icon: Shield, title: 'Domain-scoped permissions', desc: 'Connectors declare allowed domains. The daemon refuses to load connectors that use undeclared domains, and the extension rechecks every URL while running.' },
+            { icon: Eye, title: 'Capability gating', desc: 'Each step requires declared capabilities. High-risk ones (js_evaluate, cdp_attach, state_mutate, network_egress) must be pre-approved for that connector before it can run at all.' },
+            { icon: Fingerprint, title: 'Step-by-step approval', desc: 'Optional second gate: list a capability in security.approvalRequired and steps using it pause for a yes/no in the CLI, GUI, or extension popup. Empty by default.' },
+            { icon: Server, title: 'Local-only processing', desc: 'Daemon on :9091 and app server on :9092 by default, bound to 127.0.0.1. No network exposure unless you change daemon.host.' },
+            { icon: FileText, title: 'Declarative connectors', desc: 'Mostly YAML pipelines. JavaScript evaluation only when the connector declares js_evaluate, and then only with pre-approval.' },
+            { icon: ScrollText, title: 'Audit-or-fail', desc: 'Every execution is logged: domains, timing, approvals, row counts. If the opening audit write fails, the command is blocked before it runs.' },
+            { icon: Database, title: 'Per-session auth', desc: 'The daemon regenerates its session token on every start (file mode 0600); the CLI and the GUI app server use it; the browser never sees it. The extension connects over a local WebSocket, with an origin check when security.extensionId is set.' },
           ].map(({ icon: Icon, title, desc }) => (
             <div key={title} className="flex gap-3 p-3 border border-base-300 bg-base-100">
               <Icon className="w-4 h-4 shrink-0 mt-0.5 opacity-40" />
@@ -656,7 +667,7 @@ args:
 columns:
   - name: title
     type: string
-  - name: url
+  - name: summary
     type: string
 
 pipeline:
@@ -668,10 +679,10 @@ pipeline:
     selector: ".results .item"
     fields:
       title: "h3"
-      url: "a@href"`}</CodeBlock>
+      summary: ".item-summary"`}</CodeBlock>
 
         <p className="text-xs opacity-40 mt-4 max-w-[65ch]">
-          Most connectors are pure YAML. The declarative format covers DOM extraction, cookie-authenticated API calls, network interception, and field mapping.
+          Most connectors are pure YAML. The declarative format covers DOM extraction, cookie-authenticated API calls, and field mapping; sites that need more use a declared js_evaluate step.
         </p>
       </section>
 

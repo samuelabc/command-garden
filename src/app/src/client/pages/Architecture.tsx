@@ -8,44 +8,45 @@ const LAYERS = [
     name: 'CLI Client',
     tech: 'Node.js / Commander.js',
     port: null,
-    desc: 'Terminal interface. Sends commands to the Daemon over HTTP, formats output as table / JSON / CSV.',
+    desc: 'Terminal interface (cg). Sends commands to the Daemon over HTTP at 127.0.0.1:9091, formats output as table / JSON / CSV, and manages the daemon and GUI processes (up, down, daemon, gui, audit, config).',
     pkg: '@commandgarden/cli',
   },
   {
     name: 'GUI',
     tech: 'React SPA / Vite / Tailwind / DaisyUI',
     port: null,
-    desc: 'Browser-based interface. Talks to the App Server — never to the Daemon directly.',
+    desc: 'Browser-based interface. Talks to the App Server on the same origin; it never talks to the Daemon directly and never holds the daemon token.',
     pkg: null,
   },
   {
     name: 'App Server',
-    tech: 'Fastify / SQLite',
-    port: '9092',
-    desc: 'GUI backend. Proxies Daemon calls, enriches responses, and owns app-specific state (preferences, cached reports, goals).',
+    tech: 'Fastify / sql.js (SQLite file)',
+    port: '9092 (default)',
+    desc: 'GUI backend. Proxies Daemon calls (adding the session token), enriches the connector list with approval and app-page info, and owns app-specific state: preferences, goals, saved views, and cached reports. Its own /api routes do not require auth; it relies on binding to 127.0.0.1. The port is configurable via app.port in config.yaml.',
     pkg: '@commandgarden/app',
   },
   {
     name: 'Daemon',
-    tech: 'Fastify / WebSocket / SQLite',
-    port: '9091',
-    desc: 'Core service. Validates auth and capabilities, loads connectors, relays pipelines to the Chrome Extension, writes audit log.',
+    tech: 'Fastify / WebSocket / sql.js (SQLite file)',
+    port: '9091 (default)',
+    desc: 'Core service. Validates the session token and CSRF header, loads connectors, denies connectors whose high-risk capabilities are not pre-approved, relays pipelines to the Chrome Extension, runs daemon-side steps, and writes the audit log. Port and host are configurable (daemon.port / daemon.host), but the CLI, App Server, and extension all currently expect 9091.',
     pkg: '@commandgarden/daemon',
   },
   {
     name: 'Chrome Extension',
     tech: 'MV3 / TypeScript / Service Worker',
     port: null,
-    desc: 'Runs connector pipelines inside browser tabs via content scripts and CDP. Connects to the Daemon via WebSocket.',
-    pkg: null,
+    desc: 'Runs connector pipelines inside browser tabs via content scripts, MAIN-world scripting, and CDP. Connects to the Daemon at ws://127.0.0.1:9091/ws/extension. Each run gets its own collapsed tab group; successful runs close their tabs, failed runs keep them (collapsed) for inspection.',
+    pkg: '@commandgarden/chrome',
   },
 ];
 
 const DATA_STORES = [
-  { name: 'Audit Log', tech: 'SQLite', path: '~/.commandgarden/audit.db', desc: 'Every command execution, denial, auth failure, and config change.' },
-  { name: 'App DB', tech: 'SQLite', path: '~/.commandgarden/app.db', desc: 'Preferences, cached reports, goals, and saved views.' },
-  { name: 'Config', tech: 'YAML', path: '~/.commandgarden/config.yaml', desc: 'Daemon + security + connector + audit settings.' },
-  { name: 'Session Token', tech: 'File', path: '~/.commandgarden/session-token', desc: 'Bearer token generated on daemon start. CLI and App Server read it for auth.' },
+  { name: 'Audit Log', tech: 'sql.js (SQLite file)', path: '~/.commandgarden/audit.db', desc: 'Every command execution, denial, auth failure, approval outcome, and config change. Path configurable via audit.dbPath; events older than audit.retentionDays (default 90) are pruned at daemon start.' },
+  { name: 'App DB', tech: 'sql.js (SQLite file)', path: '~/.commandgarden/app.db', desc: 'Preferences, goals, saved views, and cached reports (timetracking, journal, news, roles, room availability, and similar GUI caches).' },
+  { name: 'Config', tech: 'YAML', path: '~/.commandgarden/config.yaml', desc: 'Daemon host/port, security (high-risk list, pre-approvals, runtime approval, extension id, timeout), connector paths, audit retention, output format, and app.port.' },
+  { name: 'Session Token', tech: 'File (mode 0600)', path: '~/.commandgarden/session-token', desc: '32 random bytes (hex), regenerated on every daemon start. The CLI and App Server read it to authenticate to the Daemon. The extension does not use it.' },
+  { name: 'Connectors', tech: 'YAML (+ .eval.js)', path: 'bundled connectors/ + ~/.commandgarden/connectors', desc: 'Loaded once at daemon start from the configured connector paths. Files that fail schema or semantic validation are skipped and reported in the daemon log; restart the daemon to pick up new or changed connectors.' },
 ];
 
 const FLOWS: FlowDef[] = [
@@ -59,16 +60,17 @@ const FLOWS: FlowDef[] = [
     ],
     steps: [
       { type: 'arrow', from: 'cli', to: 'daemon', label: 'POST /api/run (HTTP)' },
-      { type: 'action', lane: 'daemon', label: 'validate token + CSRF' },
-      { type: 'action', lane: 'daemon', label: 'check connector, domains, capabilities' },
+      { type: 'action', lane: 'daemon', label: 'check CSRF header, then token' },
+      { type: 'action', lane: 'daemon', label: 'check connector exists + high-risk caps pre-approved' },
+      { type: 'action', lane: 'daemon', label: 'check extension connected (else 503)' },
       { type: 'action', lane: 'daemon', label: 'audit: command.start' },
-      { type: 'action', lane: 'daemon', label: 'split pipeline (extension vs daemon steps)' },
-      { type: 'arrow', from: 'daemon', to: 'ext', label: 'relay extension steps (WS)' },
+      { type: 'action', lane: 'daemon', label: 'split pipeline at first transform step' },
+      { type: 'arrow', from: 'daemon', to: 'ext', label: 'relay browser steps (WS)' },
       { type: 'arrow', from: 'ext', to: 'browser', label: 'execute pipeline steps' },
       { type: 'arrow', from: 'browser', to: 'ext', label: 'page data' },
-      { type: 'arrow', from: 'ext', to: 'daemon', label: 'results (WS)' },
-      { type: 'action', lane: 'daemon', label: 'run daemon-side steps (transform, map)' },
-      { type: 'action', lane: 'daemon', label: 'audit: command.success / error' },
+      { type: 'arrow', from: 'ext', to: 'daemon', label: 'results + step timings (WS)' },
+      { type: 'action', lane: 'daemon', label: 'run daemon steps (transform, then trailing map / filter)' },
+      { type: 'action', lane: 'daemon', label: 'audit: command.success / command.error' },
       { type: 'arrow', from: 'daemon', to: 'cli', label: 'structured data response' },
     ],
   },
@@ -80,29 +82,30 @@ const FLOWS: FlowDef[] = [
       { id: 'daemon', label: 'Daemon :9091', color: 'daemon' },
     ],
     steps: [
-      { type: 'arrow', from: 'gui', to: 'app', label: 'POST /api/run (HTTP)' },
-      { type: 'arrow', from: 'app', to: 'daemon', label: 'proxy to daemon (HTTP)' },
+      { type: 'arrow', from: 'gui', to: 'app', label: 'POST /api/run (HTTP, no token in browser)' },
+      { type: 'arrow', from: 'app', to: 'daemon', label: 'proxy to daemon (adds token + CSRF header)' },
       { type: 'action', lane: 'daemon', label: 'validate, execute, audit (same as CLI path)' },
-      { type: 'arrow', from: 'daemon', to: 'app', label: 'structured data' },
-      { type: 'arrow', from: 'app', to: 'gui', label: 'enriched response' },
+      { type: 'arrow', from: 'daemon', to: 'app', label: 'structured data, or 202 + requestId' },
+      { type: 'arrow', from: 'app', to: 'gui', label: 'proxied response; approval results arrive over SSE' },
     ],
   },
   {
-    title: 'Step approval flow',
+    title: 'Step approval flow (only when security.approvalRequired is set)',
     lanes: [
       { id: 'client', label: 'CLI / GUI', color: 'client' },
       { id: 'daemon', label: 'Daemon', color: 'daemon' },
       { id: 'ext', label: 'Extension', color: 'extension' },
     ],
     steps: [
-      { type: 'action', lane: 'daemon', label: 'detect approval-required capability' },
-      { type: 'arrow', from: 'daemon', to: 'client', label: 'HTTP 202 + requestId' },
-      { type: 'arrow', from: 'daemon', to: 'client', label: 'approval prompt (SSE)' },
-      { type: 'arrow', from: 'daemon', to: 'ext', label: 'approval notification (WS)' },
+      { type: 'action', lane: 'ext', label: 'step needs a capability listed in approvalRequired' },
+      { type: 'arrow', from: 'ext', to: 'daemon', label: 'approval.request (WS)' },
+      { type: 'arrow', from: 'daemon', to: 'client', label: 'approval event (SSE)' },
+      { type: 'action', lane: 'ext', label: 'same request listed in the extension popup' },
       { type: 'arrow', from: 'client', to: 'daemon', label: 'POST /api/approval' },
-      { type: 'arrow', from: 'ext', to: 'daemon', label: 'resolve via WS' },
-      { type: 'action', lane: 'daemon', label: 'first responder wins → continue or abort' },
-      { type: 'action', lane: 'daemon', label: 'audit: approval.granted / rejected' },
+      { type: 'arrow', from: 'ext', to: 'daemon', label: 'or popup answer (approval.response)' },
+      { type: 'arrow', from: 'daemon', to: 'ext', label: 'approval.response (WS)' },
+      { type: 'action', lane: 'daemon', label: 'first answer wins; timeout counts as rejected' },
+      { type: 'action', lane: 'daemon', label: 'audit: approval.granted / approval.rejected' },
     ],
   },
   {
@@ -112,29 +115,29 @@ const FLOWS: FlowDef[] = [
       { id: 'daemon', label: 'Daemon', color: 'daemon' },
     ],
     steps: [
-      { type: 'arrow', from: 'ext', to: 'daemon', label: 'WS connect :9091' },
-      { type: 'action', lane: 'daemon', label: 'validate origin' },
-      { type: 'action', lane: 'daemon', label: 'attach WS relay' },
+      { type: 'action', lane: 'ext', label: 'probe daemon at /api/status (if extension is enabled)' },
+      { type: 'arrow', from: 'ext', to: 'daemon', label: 'WS connect ws://127.0.0.1:9091/ws/extension' },
+      { type: 'action', lane: 'daemon', label: 'check Origin only if security.extensionId is set' },
+      { type: 'action', lane: 'daemon', label: 'attach WS relay (replaces any previous socket)' },
       { type: 'action', lane: 'ext', label: 'ready for commands' },
-      { type: 'arrow', from: 'ext', to: 'daemon', label: 'heartbeat' },
+      { type: 'arrow', from: 'ext', to: 'daemon', label: 'ping every 20s; reconnect with backoff (1s to 30s)' },
     ],
   },
 ];
 
 const WORKSPACE_PACKAGES = [
-  { name: 'shared', desc: 'Connector schema (Zod), protocol messages, audit events, expression parser, pipeline definitions', published: false },
-  { name: 'daemon', desc: 'HTTP + WebSocket server, auth, connector registry, capability validation, audit store, WebSocket relay', published: false },
-  { name: 'cli', desc: 'CLI client (Commander.js) — run, list, inspect, validate, daemon/gui management, audit queries, config', published: true },
-  { name: 'chrome', desc: 'Chrome MV3 extension — service worker, content scripts, domain guard, pipeline step execution engine', published: false },
-  { name: 'app', desc: 'Web GUI — Fastify app server + React SPA (Vite, Tailwind, DaisyUI)', published: false },
-  { name: 'connectors', desc: 'Built-in YAML connector definitions', published: false },
+  { name: '@commandgarden/shared', desc: 'Connector schema (Zod), capability list and risk tiers, pipeline step definitions and splitting, protocol messages, audit events, expression engine, daemon HTTP client', distribution: 'bundled with CLI' },
+  { name: '@commandgarden/daemon', desc: 'Fastify HTTP + WebSocket server, token/CSRF auth, connector registry, capability validation, sql.js audit store, WS relay, daemon-side transforms', distribution: 'bundled with CLI' },
+  { name: '@commandgarden/cli', desc: 'Commander.js CLI (cg): run, list, inspect, validate, daemon/gui lifecycle, audit queries, config show/set/approve/revoke, extension setup', distribution: 'npm' },
+  { name: '@commandgarden/chrome', desc: 'Chrome MV3 extension: service worker, WS client, content scripts, domain guard, pipeline execution, tab-group isolation, popup approvals', distribution: 'bundled with CLI' },
+  { name: '@commandgarden/app', desc: 'Web GUI: Fastify app server + React SPA (Vite, Tailwind, DaisyUI)', distribution: 'bundled with CLI' },
 ];
 
 export default function Architecture() {
   return (
     <div className="max-w-4xl mx-auto">
       <h2 className="font-display text-xl font-bold uppercase tracking-[0.06em] mb-1">Architecture</h2>
-      <p className="text-sm opacity-60 mb-6">How commandGarden's components fit together.</p>
+      <p className="text-sm opacity-60 mb-6">How commandGarden's components fit together. Ports shown are the defaults.</p>
 
       {/* Architecture diagram */}
       <div id="arch-diagram" className="border border-base-300 p-5 mb-8 overflow-x-auto scroll-mt-4">
@@ -285,7 +288,7 @@ export default function Architecture() {
             <div className="flex items-center gap-3 flex-wrap mb-1">
               <span className="font-semibold">{l.name}</span>
               <Badge size="xs">{l.tech}</Badge>
-              {l.port && <Badge variant="info" size="xs">:{l.port}</Badge>}
+              {l.port && <Badge variant="info" size="xs">{l.port}</Badge>}
               {l.pkg && <Badge variant="secondary" size="xs">{l.pkg}</Badge>}
             </div>
             <p className="text-sm opacity-60">{l.desc}</p>
@@ -336,24 +339,27 @@ export default function Architecture() {
       <h3 id="arch-security" className="font-display text-base font-semibold mb-3 scroll-mt-4">Security Model</h3>
       <div className="border border-base-300 p-4 mb-8">
         <ul className="space-y-2">
-          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Session token</span> — generated on daemon start, stored at ~/.commandgarden/session-token. Every API call (except /api/status) requires Bearer auth + X-CommandGarden CSRF header.</li>
-          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Domain guard</span> — connector YAML declares allowed domains. Extension refuses to run on undeclared domains.</li>
-          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Capability gating</span> — each pipeline step requires declared capabilities. High-risk capabilities (js_evaluate, cdp_attach, state_mutate, network_egress) require per-capability approval.</li>
-          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Audit-or-fail</span> — if the audit store is unavailable, commands are blocked.</li>
-          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">No credentials stored</span> — commandGarden reuses existing Chrome sessions. No passwords or cookies are persisted.</li>
-          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Localhost only</span> — daemon and app server bind to 127.0.0.1 by default.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Session token</span> — regenerated on every daemon start and stored at ~/.commandgarden/session-token (mode 0600). Every Daemon API call except GET /api/status and the /ws/extension upgrade requires an <span className="font-mono text-xs">Authorization: Bearer</span> header plus the <span className="font-mono text-xs">X-CommandGarden</span> CSRF header. The App Server's own routes do not check a token; they are protected only by the loopback bind below, and the App Server uses the token when it calls the Daemon.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Domain guard</span> — a connector declares its domains in YAML. At load time the daemon skips connectors whose navigate, fetch, or cookie steps (or domain-shaped vars) use undeclared domains; at run time the extension rechecks navigate and fetch URLs, and the loaded tab, against that same list.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Capability gating</span> — each step's required capabilities are inferred and must be declared, at load time and again in the extension before the step runs. Before a run, the daemon blocks any connector whose high-risk capabilities (default js_evaluate, cdp_attach, state_mutate, network_egress; configurable as security.highRiskCapabilities) are not all pre-approved for it in security.approvedHighRisk.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Runtime approval</span> — separate from pre-approval: a step pauses mid-run only when its capability is listed in security.approvalRequired (empty by default), and connectors in security.autoApproveConnectors skip that pause. The request can be answered from the CLI, the GUI, or the extension popup; the first answer wins and a timeout counts as rejected.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Extension origin</span> — the /ws/extension WebSocket checks the Origin header only when security.extensionId is set in config. Set it to your installed extension's ID so no other extension (or page) can relay pipelines.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Audit-or-fail</span> — if writing the command.start audit event fails, POST /api/run returns 500 and the command does not run. Other audit writes are best-effort so a logging hiccup does not abort a run already in progress.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">No stored site credentials</span> — commandGarden reuses existing Chrome sessions. Site passwords are never handled, and cookie values live only in memory during a run. Data a connector returns may still be cached by GUI pages in the App DB, and the daemon's own session token is the one credential written to disk.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Localhost only</span> — the App Server always binds 127.0.0.1; the Daemon binds 127.0.0.1 by default (daemon.host). Nothing listens on a network interface unless you change daemon.host yourself.</li>
+          <li className="text-sm opacity-70"><span className="font-semibold opacity-100">Tab isolation</span> — runs execute in a collapsed tab group the extension owns, never in your active tab. A successful run closes its tabs; a failed run keeps them collapsed, and orphaned groups from a crashed session are swept on browser startup.</li>
         </ul>
       </div>
 
       {/* Workspace packages */}
       <h3 id="arch-packages" className="font-display text-base font-semibold mb-3 scroll-mt-4">Workspace Packages</h3>
-      <div className="overflow-x-auto border border-base-300 mb-8">
+      <div className="overflow-x-auto border border-base-300 mb-4">
         <table className="table table-sm w-full">
           <thead>
             <tr className="bg-base-200">
               <th>Package</th>
               <th>Description</th>
-              <th>Published</th>
+              <th>Distribution</th>
             </tr>
           </thead>
           <tbody>
@@ -362,15 +368,21 @@ export default function Architecture() {
                 <td className="font-mono text-sm font-semibold">{p.name}</td>
                 <td className="text-sm opacity-60">{p.desc}</td>
                 <td>
-                  {p.published
+                  {p.distribution === 'npm'
                     ? <Badge variant="success" size="xs">npm</Badge>
-                    : <Badge size="xs">bundled</Badge>}
+                    : <Badge size="xs">{p.distribution}</Badge>}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <p className="text-sm opacity-60 mb-8">
+        Built-in connectors are not a workspace package. They live as YAML in the repo-root{' '}
+        <span className="font-mono text-xs">connectors/</span> directory and are copied into the daemon package at
+        build time. Agent skills live in repo-root <span className="font-mono text-xs">skills/</span> and are bundled
+        into the CLI and the GUI.
+      </p>
 
       {/* Build order */}
       <h3 id="arch-build" className="font-display text-base font-semibold mb-3 scroll-mt-4">Build Order</h3>
@@ -383,7 +395,7 @@ export default function Architecture() {
             </span>
           ))}
         </div>
-        <p className="text-sm opacity-60 mt-2">Run <code className="font-mono text-xs bg-base-200 px-1 py-0.5">npm run build</code> from the commandGarden root to build all packages in dependency order.</p>
+        <p className="text-sm opacity-60 mt-2">Run <code className="font-mono text-xs bg-base-200 px-1 py-0.5">npm run build</code> from the commandGarden root to build all five workspace packages in dependency order. Requires Node.js 22, 24, or 26 (LTS); other major versions are refused at startup.</p>
       </div>
     </div>
   );
