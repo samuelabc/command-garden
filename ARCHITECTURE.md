@@ -18,11 +18,28 @@ npm-workspaces monorepo (packages under `src/`, docs/skills/connectors at repo r
 
 Build order: shared → daemon → cli → chrome → app (`npm run build` at root).
 
-Data flow: CLI/GUI → daemon (validates auth, domains, capabilities; audit-or-fail)
-→ WebSocket → Chrome extension executes the connector pipeline in the target
-tab → structured rows flow back. High-risk capabilities (`js_evaluate`,
-`cdp_attach`, `state_mutate`, `network_egress`) require per-capability
-approval in `~/.commandgarden/config.yaml`.
+Data flow: CLI/GUI → daemon (validates token + CSRF header, connector, and
+pre-approved high-risk capabilities; audit-or-fail on the `command.start`
+write) → WebSocket → Chrome extension executes the connector pipeline in the
+target tab (re-checking declared capabilities and domains per step) →
+structured rows flow back; daemon-side steps run after the first `transform`.
+
+Approvals are two distinct gates, both in `~/.commandgarden/config.yaml`:
+(1) **pre-approval (blocking)** — a connector whose declared capabilities
+intersect `security.highRiskCapabilities` (default `js_evaluate`,
+`cdp_attach`, `state_mutate`, `network_egress`) is denied before anything
+runs unless every such capability is recorded in
+`security.approvedHighRisk[site/name]` (`cg config approve`, or the GUI
+connector list); (2) **runtime step approval (opt-in)** — a step pauses
+mid-run only when its capability is listed in `security.approvalRequired`
+(empty by default; `security.autoApproveConnectors` skips it), answered from
+CLI, GUI, or the extension popup, first answer wins, timeout = rejected.
+The GUI's Concepts and Architecture pages
+(`src/app/src/client/pages/Concepts.tsx`, `Architecture.tsx`) are the
+user-facing version of this section; the Concepts capability table imports
+names/risk tiers from `@commandgarden/shared` and is covered by a drift-guard
+test (`src/app/src/client/lib/capability-guide.test.ts`), so keep both in
+sync when capabilities or flows change.
 
 ## The two `cg` worlds
 
@@ -92,6 +109,73 @@ flowchart TD
   on high+. Zod 4, Fastify 5.12, Vite 8, Vitest 5 as of v3.6.0.
 - Known residual risk: installers are not yet code-signed/notarized
   (see `installer/README.md`) — next security milestone, needs certificates.
+
+## Tab-group isolation (Chrome extension)
+
+Every connector run is confined to its own Chrome tab group so automation
+never mixes with the user's browsing (extension v1.1.0+, requires the
+`tabGroups` manifest permission):
+
+- **Creation.** On the first `navigate`, `RealChromeAdapter`
+  (`src/chrome/src/background/chrome-adapter.ts`) creates a tab with
+  `active: false` in the last-focused normal window (fallback: a new
+  unfocused window), groups it, and titles the group `cg · {site}/{name}`
+  (green). Pure helpers: `src/chrome/src/background/tab-groups.ts`.
+- **Focus.** The automation tab is never activated; the user's active tab
+  and focus are untouched. The group is collapsed once the page has loaded.
+- **Anti-freeze lock.** Chrome freezes tabs in collapsed groups within
+  seconds-to-minutes; a frozen page's timers and scripting injections stall
+  (observed: a 3 s `setTimeout` taking 247 s), which would break connectors
+  whose `.eval.js` polls with `sleep()`. A page holding a Web Lock is not
+  freeze-eligible, so `waitForTabLoad` injects a held
+  `navigator.locks.request('__cg_automation__', …)` into each loaded
+  document (best-effort, raced at 3 s so a frozen page cannot hang the
+  wait). The group collapses only after the lock attempt and briefly
+  re-expands around later navigations so each new document can take the
+  lock first. The tab is also `autoDiscardable: false`. Verified in a real
+  browser: 3 s / 5 s page timers in the collapsed group complete in
+  3000 ms / 5002 ms.
+- **Containment.** `chrome.tabs.onCreated` adopts tabs opened by a managed
+  tab (SSO popups, `target=_blank`) into the group — the event's Tab
+  snapshot may omit `openerTabId`, so the handler re-fetches the tab
+  before deciding. A user-closed automation tab is recreated and
+  re-grouped on the next `navigate`; a dragged-out tab is re-grouped
+  (without fighting the user over collapse/focus state).
+- **Lifetime.** `service-worker.ts` passes the run's ok flag to
+  `adapter.cleanup(ok)`: success closes every managed tab (the empty group
+  disappears); failure keeps the tabs, re-collapses the group, and marks
+  its registry entry `kept` for login/debugging.
+- **Orphan sweep.** Owned groups are registered in `chrome.storage.local`
+  (`cgTabGroups`). `sweepOrphanedCgGroups` (plus a retry wrapper for
+  transient startup API failures) runs at service-worker birth — awaited
+  before the first request, mirroring the declarativeNetRequest
+  session-rule sweep — and on `chrome.runtime.onStartup`. Adapters live
+  only in worker memory, so a `running` entry at worker birth is always
+  orphaned; `kept` entries survive until a 24 h TTL. Groups absent from
+  the registry (the user's own, whatever their titles) are never touched.
+
+Daemon addressing: the daemon honors `daemon.host` / `daemon.port` from
+`~/.commandgarden/config.yaml` (defaults `127.0.0.1:9091`). Clients resolve
+the same file via `resolveDaemonBaseUrl()` in `@commandgarden/shared` —
+the CLI (`src/cli/src/main.ts`) and the app server
+(`src/app/src/server/main.ts`) both use it; neither hardcodes the port.
+The Chrome extension still connects to `ws://127.0.0.1:9091` (extensions
+cannot read the config file and there is no options UI yet), so a custom
+daemon port currently still expects the extension on the default port.
+
+E2E rig notes (browser verification, Dec 2026; proof screenshots
+`screenshots/tabgroup-happy-collapsed.png` and
+`screenshots/tabgroup-kept-on-failure.png`): branded Chrome 158 ignores
+`--load-extension` — use the Playwright "Google Chrome for Testing" build.
+**Use a fresh `--user-data-dir` per extension build**: Chrome serves a
+stale service-worker script snapshot from an existing profile even after
+the files on disk change. The extension hardcodes `ws://127.0.0.1:9091`;
+for isolated tests copy `src/chrome/dist/` aside, rewrite the port in the
+copy, and run a second daemon with `HOME` at a temp dir — never share a
+daemon with the user's browser (the relay keeps one extension socket; a
+second connection evicts the first). Assertions can be driven through the
+service worker via CDP (`Runtime.evaluate` on the service-worker target):
+`chrome.tabGroups.query({})`, `chrome.tabs.query({})`, `cgTabGroups`.
 
 ## Testing
 

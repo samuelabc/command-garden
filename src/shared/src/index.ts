@@ -113,6 +113,9 @@ export {
   DaemonClient,
   DaemonHttpError,
   readToken,
+  resolveDaemonBaseUrl,
+  DEFAULT_DAEMON_HOST,
+  DEFAULT_DAEMON_PORT,
 } from './daemon-client.js';
 
 // Supported Node.js runtime versions

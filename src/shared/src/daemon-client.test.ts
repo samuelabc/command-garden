@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { DaemonClient, readToken } from './daemon-client.js';
+import { DaemonClient, readToken, resolveDaemonBaseUrl } from './daemon-client.js';
 
 vi.mock('node:fs', () => ({
   readFileSync: vi.fn(),
@@ -15,6 +15,28 @@ describe('readToken', () => {
   it('returns null if file missing', () => {
     vi.mocked(readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
     expect(readToken('/fake/path')).toBeNull();
+  });
+});
+
+describe('resolveDaemonBaseUrl', () => {
+  it('defaults to 127.0.0.1:9091 when the config file is missing', () => {
+    vi.mocked(readFileSync).mockImplementation(() => { throw new Error('ENOENT'); });
+    expect(resolveDaemonBaseUrl('/fake/config.yaml')).toBe('http://127.0.0.1:9091');
+  });
+
+  it('uses daemon.port and daemon.host from config.yaml', () => {
+    vi.mocked(readFileSync).mockReturnValue('daemon:\n  host: 127.0.0.1\n  port: 9191\n');
+    expect(resolveDaemonBaseUrl('/fake/config.yaml')).toBe('http://127.0.0.1:9191');
+  });
+
+  it('falls back to the default port for invalid values', () => {
+    vi.mocked(readFileSync).mockReturnValue('daemon:\n  port: 80\n');
+    expect(resolveDaemonBaseUrl('/fake/config.yaml')).toBe('http://127.0.0.1:9091');
+  });
+
+  it('falls back entirely when the YAML is malformed', () => {
+    vi.mocked(readFileSync).mockReturnValue('daemon: [unclosed');
+    expect(resolveDaemonBaseUrl('/fake/config.yaml')).toBe('http://127.0.0.1:9091');
   });
 });
 

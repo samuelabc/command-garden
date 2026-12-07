@@ -1,6 +1,7 @@
 // src/background/service-worker-logic.test.ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { initFromStorage, handleSetEnabled, buildStatusResponse, clearAllSessionRules } from './service-worker-logic.js';
+import { initFromStorage, handleSetEnabled, buildStatusResponse, clearAllSessionRules, sweepOrphanedCgGroups, sweepOrphanedCgGroupsWithRetry, type CgGroupSweepApi } from './service-worker-logic.js';
+import { KEPT_CG_GROUP_TTL_MS, type CgGroupRegistryEntry } from './tab-groups.js';
 
 const mockStorage: Record<string, unknown> = {};
 const mockGet = vi.fn((keys: string | string[], cb: (result: Record<string, unknown>) => void) => {
@@ -158,6 +159,117 @@ describe('clearAllSessionRules', () => {
     };
     await expect(clearAllSessionRules(dnr)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe('sweepOrphanedCgGroups', () => {
+  const now = 10_000_000;
+
+  function sweepEntry(overrides: Partial<CgGroupRegistryEntry>): CgGroupRegistryEntry {
+    return {
+      groupId: 1, tabIds: [10], connectorKey: 'jira/my-tickets',
+      createdAt: now - 1000, state: 'running', ...overrides,
+    };
+  }
+
+  function makeApi(
+    entries: CgGroupRegistryEntry[],
+    liveGroupIds: number[],
+    groupTabs: Record<number, number[]> = {},
+  ) {
+    const state = { registry: entries, removed: [] as number[][] };
+    const api: CgGroupSweepApi = {
+      getRegistry: vi.fn(async () => state.registry),
+      setRegistry: vi.fn(async (next: CgGroupRegistryEntry[]) => { state.registry = next; }),
+      getLiveGroupIds: vi.fn(async () => liveGroupIds),
+      getGroupTabIds: vi.fn(async (groupId: number) => groupTabs[groupId] ?? []),
+      removeTabs: vi.fn(async (tabIds: number[]) => { state.removed.push(tabIds); }),
+    };
+    return { api, state };
+  }
+
+  it('closes tabs of a live running group and clears its entry', async () => {
+    const { api, state } = makeApi([sweepEntry({})], [1], { 1: [10, 11] });
+    await sweepOrphanedCgGroups(api, now);
+    expect(state.removed).toEqual([[10, 11]]);
+    expect(state.registry).toEqual([]);
+  });
+
+  it('falls back to registry tabIds when querying group tabs fails', async () => {
+    const { api, state } = makeApi([sweepEntry({ tabIds: [42] })], [1]);
+    (api.getGroupTabIds as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('gone'));
+    await sweepOrphanedCgGroups(api, now);
+    expect(state.removed).toEqual([[42]]);
+  });
+
+  it('preserves fresh kept groups and their tabs', async () => {
+    const kept = sweepEntry({ state: 'kept' });
+    const { api, state } = makeApi([kept], [1], { 1: [10] });
+    await sweepOrphanedCgGroups(api, now);
+    expect(state.removed).toEqual([]);
+    expect(state.registry).toEqual([kept]);
+    expect(api.setRegistry).not.toHaveBeenCalled();
+  });
+
+  it('expires kept groups older than the TTL', async () => {
+    const stale = sweepEntry({ state: 'kept', createdAt: now - KEPT_CG_GROUP_TTL_MS - 1 });
+    const { api, state } = makeApi([stale], [1], { 1: [10] });
+    await sweepOrphanedCgGroups(api, now);
+    expect(state.removed).toEqual([[10]]);
+    expect(state.registry).toEqual([]);
+  });
+
+  it('drops entries for groups that no longer exist, closing nothing', async () => {
+    const { api, state } = makeApi([sweepEntry({})], [], { 1: [10] });
+    await sweepOrphanedCgGroups(api, now);
+    expect(state.removed).toEqual([]);
+    expect(state.registry).toEqual([]);
+  });
+
+  it('does nothing with an empty registry', async () => {
+    const { api } = makeApi([], [1]);
+    await sweepOrphanedCgGroups(api, now);
+    expect(api.getLiveGroupIds).not.toHaveBeenCalled();
+    expect(api.setRegistry).not.toHaveBeenCalled();
+  });
+
+  it('never throws when the registry read rejects', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { api } = makeApi([], []);
+    (api.getRegistry as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('storage gone'));
+    await expect(sweepOrphanedCgGroups(api, now)).resolves.toBe(false);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it('reports success when the sweep completes', async () => {
+    const { api } = makeApi([sweepEntry({})], [1], { 1: [10] });
+    await expect(sweepOrphanedCgGroups(api, now)).resolves.toBe(true);
+  });
+
+  it('retry wrapper recovers from a transient first-attempt failure', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { api, state } = makeApi([sweepEntry({})], [1], { 1: [10] });
+    (api.getLiveGroupIds as ReturnType<typeof vi.fn>)
+      .mockRejectedValueOnce(new Error('browser still starting'))
+      .mockResolvedValue([1]);
+    const sleep = vi.fn(async () => {});
+    await sweepOrphanedCgGroupsWithRetry(api, 3, 10, sleep);
+    expect(sleep).toHaveBeenCalledTimes(1);
+    expect(state.removed).toEqual([[10]]);
+    expect(state.registry).toEqual([]);
+    warn.mockRestore();
+  });
+
+  it('retry wrapper gives up after the configured attempts', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { api } = makeApi([], []);
+    (api.getRegistry as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('down'));
+    const sleep = vi.fn(async () => {});
+    await sweepOrphanedCgGroupsWithRetry(api, 3, 10, sleep);
+    expect(api.getRegistry).toHaveBeenCalledTimes(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
     warn.mockRestore();
   });
 });

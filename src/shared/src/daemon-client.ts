@@ -1,10 +1,39 @@
 import { readFileSync } from 'node:fs';
+import { parse as parseYaml } from 'yaml';
 
 export function readToken(tokenPath: string): string | null {
   try {
     return readFileSync(tokenPath, 'utf-8').trim();
   } catch {
     return null;
+  }
+}
+
+export const DEFAULT_DAEMON_HOST = '127.0.0.1';
+export const DEFAULT_DAEMON_PORT = 9091;
+
+/**
+ * Where the daemon listens. The daemon honors `daemon.host` / `daemon.port`
+ * in ~/.commandgarden/config.yaml, so every client (CLI, app server) must
+ * resolve the address from the same file — a hardcoded port silently splits
+ * the product in two the moment a user changes it.
+ */
+export function resolveDaemonBaseUrl(configPath: string): string {
+  try {
+    const config = parseYaml(readFileSync(configPath, 'utf-8')) as
+      | { daemon?: { host?: unknown; port?: unknown } }
+      | null;
+    const host =
+      typeof config?.daemon?.host === 'string' && config.daemon.host.trim()
+        ? config.daemon.host.trim()
+        : DEFAULT_DAEMON_HOST;
+    const port = config?.daemon?.port;
+    if (typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535) {
+      return `http://${host}:${port}`;
+    }
+    return `http://${host}:${DEFAULT_DAEMON_PORT}`;
+  } catch {
+    return `http://${DEFAULT_DAEMON_HOST}:${DEFAULT_DAEMON_PORT}`;
   }
 }
 

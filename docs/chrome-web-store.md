@@ -109,7 +109,11 @@ Paste each justification into the corresponding field in the "Privacy practices"
 
 **`tabs`:**
 
-> The tabs API is used to create, navigate, and monitor the loading state of a single browser tab during a connector run. The extension creates a new tab, navigates it to the connector's declared URL, polls tab.status to detect when the page has finished loading, and closes the tab when the run completes. It does not enumerate or monitor the user's other open tabs.
+> The tabs API is used to create, navigate, and monitor the loading state of browser tabs during a connector run. The extension creates a new tab in the background (it is never focused), navigates it to the connector's declared URL, and polls tab.status to detect when the page has finished loading. On a successful run the tab is closed; on a failed run it is left in place (inside its collapsed tab group, see `tabGroups`) so the user can log in or inspect what went wrong. The extension also listens for tabs opened by the automation tab itself (e.g. SSO popups) so it can move them into the run's tab group and close them with it. It does not read the content of, or close, the user's own tabs.
+
+**`tabGroups`:**
+
+> The tabGroups API is used to keep automation visually separate from the user's browsing. Each connector run creates one tab group titled `cg · {site}/{name}` in the user's current window and runs entirely inside it: the group is collapsed once the page has loaded, and the automation tab is never activated, so the user's tabs, groups, and focus are untouched. When the run succeeds, the group's tabs are closed and the group disappears. When a run fails, the group is left collapsed so the user can expand it to log in or debug; groups left behind by a crashed run are cleaned up automatically on browser startup. The extension never modifies, moves, or closes the user's own tab groups.
 
 **`declarativeNetRequest`:**
 
@@ -125,7 +129,7 @@ Paste each justification into the corresponding field in the "Privacy practices"
 
 **`storage`:**
 
-> The storage API (chrome.storage.local) persists a single boolean — whether the user has toggled the extension on or off via the popup. This preference survives browser restarts so the extension does not reconnect if the user explicitly disabled it. No browsing data, connector data, or personal information is stored.
+> The storage API (chrome.storage.local) persists: (1) a boolean — whether the user has toggled the extension on or off via the popup — so the extension does not reconnect if the user explicitly disabled it, and (2) a small registry of the extension's own automation tab groups (group id, tab ids, connector name, timestamp, and whether the group is running or was kept after a failed run), used to clean up groups orphaned by a crashed run on browser startup and to expire kept groups after 24 hours. No browsing data, page content, or personal information is stored.
 
 ### Remote code
 

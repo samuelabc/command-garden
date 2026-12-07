@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { parse as parseYaml } from 'yaml';
 import { readFileSync } from 'node:fs';
-import { DaemonClient, readToken, assertSupportedNode } from '@commandgarden/shared';
+import { DaemonClient, readToken, assertSupportedNode, resolveDaemonBaseUrl } from '@commandgarden/shared';
 import { AppStore } from './store.js';
 import { registerRoutes } from './routes/index.js';
 
@@ -36,7 +36,7 @@ async function start() {
   }
 
   const port = readAppPort();
-  const daemonUrl = 'http://127.0.0.1:9091';
+  const daemonUrl = resolveDaemonBaseUrl(CONFIG_PATH);
   const daemon = new DaemonClient(daemonUrl, token);
   const store = await AppStore.create(join(CG_HOME, 'app.db'));
   const app = Fastify();

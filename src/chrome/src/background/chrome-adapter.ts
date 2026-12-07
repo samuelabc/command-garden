@@ -3,10 +3,21 @@ import type { PipelineStep } from '@commandgarden/shared';
 import type { ChromeAdapter } from '../pipeline/runner.js';
 import { createDomRequest, type DomResponse } from '../messages.js';
 import { buildEgressRules, MIN_RULE_ID } from './egress-rules.js';
+import {
+  buildCgGroupTitle,
+  CG_GROUP_COLOR,
+  CG_GROUP_REGISTRY_KEY,
+  parseCgGroupRegistry,
+  removeCgGroupEntry,
+  upsertCgGroupEntry,
+  type CgGroupRegistryEntry,
+} from './tab-groups.js';
 import { buildAllowlist, isUrlAllowed } from '../domain-guard.js';
 
 export interface AdapterOptions {
   useCdp?: boolean;
+  /** e.g. `jira/my-tickets` — used to title the run's tab group. */
+  connectorKey?: string;
 }
 
 export class RealChromeAdapter implements ChromeAdapter {
@@ -14,9 +25,21 @@ export class RealChromeAdapter implements ChromeAdapter {
   private targetOrigin: string | null = null;
   private debuggerAttached = false;
   private readonly useCdp: boolean;
+  private readonly connectorKey?: string;
+
+  // Tab-group isolation: every tab this run touches lives in one cg-owned
+  // group in the user's current window, created collapsed and never
+  // activated, so automation never mixes with (or steals focus from) the
+  // user's own tabs and groups.
+  private groupId: number | null = null;
+  private groupCreatedAt: number | null = null;
+  private managedTabIds = new Set<number>();
+  private tabCreatedHandler: ((tab: chrome.tabs.Tab) => void) | null = null;
+  private tabRemovedHandler: ((tabId: number) => void) | null = null;
 
   constructor(options?: AdapterOptions) {
     this.useCdp = options?.useCdp ?? false;
+    this.connectorKey = options?.connectorKey;
   }
   private cdpEventHandler: ((
     source: chrome.debugger.Debuggee,
@@ -26,19 +49,209 @@ export class RealChromeAdapter implements ChromeAdapter {
 
   async navigateTab(url: string): Promise<number> {
     try { this.targetOrigin = new URL(url).origin; } catch { this.targetOrigin = null; }
-    if (this.tabId) {
-      if (this.useCdp) await this.attachDebugger(this.tabId);
-      await chrome.tabs.update(this.tabId, { url, active: true });
-    } else {
-      const tab = await chrome.tabs.create({ url: 'about:blank', active: true });
-      // An id-less tab is rare but real (e.g. devtools windows). Left as
-      // undefined it flows into every later chrome.* call as a bad number.
-      if (typeof tab.id !== 'number') throw new Error('Could not open a tab for this connector');
-      this.tabId = tab.id;
-      if (this.useCdp) await this.attachDebugger(this.tabId);
-      await chrome.tabs.update(this.tabId, { url, active: true });
+    const tabId = await this.ensureManagedTab();
+    if (this.useCdp) await this.attachDebugger(tabId);
+    // Expand the group while the new document loads: a page that loads
+    // inside a collapsed group can be frozen before the anti-freeze lock
+    // (injected by waitForTabLoad) ever runs. waitForTabLoad re-collapses
+    // once the lock is held. The tab itself is still never activated.
+    if (this.groupId !== null) {
+      await chrome.tabGroups.update(this.groupId, { collapsed: false }).catch(() => {});
     }
-    return this.tabId;
+    // Never `active: true`: the run stays in its group and the user's
+    // focused tab is left exactly where it was.
+    await chrome.tabs.update(tabId, { url });
+    return tabId;
+  }
+
+  /**
+   * Return the run's primary tab, creating it (grouped) on first use and
+   * repairing it on later navigations: recreated if the user closed it,
+   * re-grouped if the user dragged it out of the cg group. If the user
+   * expanded the group or activated the tab themselves we don't fight
+   * them — grouping is repaired, collapsed/focus state is not.
+   */
+  private async ensureManagedTab(): Promise<number> {
+    if (this.tabId !== null) {
+      try {
+        const tab = await chrome.tabs.get(this.tabId);
+        if (tab.groupId !== this.groupId) {
+          await this.groupTab(this.tabId, tab.windowId);
+        }
+        return this.tabId;
+      } catch {
+        // Tab is gone (user closed it mid-run, or the window went away).
+        this.managedTabIds.delete(this.tabId);
+        this.tabId = null;
+      }
+    }
+
+    const windowId = await this.resolveTargetWindowId();
+    const tab = await chrome.tabs.create({ url: 'about:blank', active: false, windowId });
+    // An id-less tab is rare but real (e.g. devtools windows). Left as
+    // undefined it flows into every later chrome.* call as a bad number.
+    if (typeof tab.id !== 'number') throw new Error('Could not open a tab for this connector');
+    this.tabId = tab.id;
+    this.managedTabIds.add(tab.id);
+    // A background tab is a Memory Saver candidate; being discarded
+    // mid-run would silently swap the page for a frozen snapshot.
+    await chrome.tabs.update(tab.id, { autoDiscardable: false }).catch(() => {});
+    this.registerTabListeners();
+    await this.groupTab(tab.id, windowId);
+    return tab.id;
+  }
+
+  private async resolveTargetWindowId(): Promise<number> {
+    try {
+      const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+      if (typeof win?.id === 'number') return win.id;
+    } catch { /* fall through to creating a window */ }
+    // No normal window exists (e.g. only a devtools window). Create one
+    // unfocused rather than failing the run or stealing focus.
+    const win = await chrome.windows.create({ focused: false });
+    if (typeof win?.id !== 'number') throw new Error('Could not open a window for this connector');
+    return win.id;
+  }
+
+  /**
+   * Put a tab into the run's group, creating (and titling/collapsing) the
+   * group when there isn't a live one. A stale groupId — the group
+   * dissolved after its last tab left — falls back to a fresh group.
+   */
+  private async groupTab(tabId: number, windowId: number): Promise<void> {
+    if (this.groupId !== null) {
+      try {
+        await chrome.tabs.group({ tabIds: tabId, groupId: this.groupId });
+        return;
+      } catch {
+        this.groupId = null;
+      }
+    }
+    this.groupId = await chrome.tabs.group({
+      tabIds: tabId,
+      createProperties: { windowId },
+    });
+    this.groupCreatedAt = Date.now();
+    // Deliberately not collapsed yet: collapsing happens in
+    // waitForTabLoad once the anti-freeze lock is held (see navigateTab).
+    await chrome.tabGroups.update(this.groupId, {
+      title: buildCgGroupTitle(this.connectorKey),
+      color: CG_GROUP_COLOR,
+    });
+    await this.persistRegistryEntry('running');
+  }
+
+  /**
+   * Containment: tabs the page itself opens (SSO popups, target=_blank)
+   * inherit the managed tab as opener — adopt them into the cg group so
+   * nothing a run spawns lands loose in the user's window. Listeners are
+   * registered for the life of the run and removed in cleanup().
+   */
+  private registerTabListeners(): void {
+    if (this.tabCreatedHandler) return;
+    this.tabCreatedHandler = (tab: chrome.tabs.Tab) => {
+      if (typeof tab.id !== 'number' || tab.id === this.tabId) return;
+      if (this.groupId === null) return;
+      const tabId = tab.id;
+      const groupId = this.groupId;
+      void (async () => {
+        // The onCreated Tab snapshot does not always carry openerTabId
+        // (observed in real Chrome for extension-created tabs); re-fetch
+        // before deciding this tab is not one of ours.
+        let openerTabId = tab.openerTabId;
+        if (typeof openerTabId !== 'number') {
+          try { openerTabId = (await chrome.tabs.get(tabId)).openerTabId; } catch { return; }
+        }
+        if (typeof openerTabId !== 'number' || !this.managedTabIds.has(openerTabId)) return;
+        this.managedTabIds.add(tabId);
+        chrome.tabs.group({ tabIds: tabId, groupId }).catch(() => {
+          // Popup may already be closed; nothing to contain.
+          this.managedTabIds.delete(tabId);
+        });
+      })();
+    };
+    this.tabRemovedHandler = (tabId: number) => {
+      this.managedTabIds.delete(tabId);
+      if (tabId === this.tabId) this.tabId = null;
+    };
+    chrome.tabs.onCreated.addListener(this.tabCreatedHandler);
+    chrome.tabs.onRemoved.addListener(this.tabRemovedHandler);
+  }
+
+  private unregisterTabListeners(): void {
+    if (this.tabCreatedHandler) {
+      chrome.tabs.onCreated.removeListener(this.tabCreatedHandler);
+      this.tabCreatedHandler = null;
+    }
+    if (this.tabRemovedHandler) {
+      chrome.tabs.onRemoved.removeListener(this.tabRemovedHandler);
+      this.tabRemovedHandler = null;
+    }
+  }
+
+  /** Read-modify-write the cg group registry; storage failures never fail a run. */
+  private async persistRegistryEntry(state: CgGroupRegistryEntry['state']): Promise<void> {
+    if (this.groupId === null) return;
+    try {
+      const stored = await chrome.storage.local.get(CG_GROUP_REGISTRY_KEY);
+      const entries = parseCgGroupRegistry(stored[CG_GROUP_REGISTRY_KEY]);
+      const next = upsertCgGroupEntry(entries, {
+        groupId: this.groupId,
+        tabIds: [...this.managedTabIds],
+        connectorKey: this.connectorKey ?? '',
+        createdAt: this.groupCreatedAt ?? Date.now(),
+        state,
+      });
+      await chrome.storage.local.set({ [CG_GROUP_REGISTRY_KEY]: next });
+    } catch { /* registry is bookkeeping for the startup sweep only */ }
+  }
+
+  private async dropRegistryEntry(): Promise<void> {
+    if (this.groupId === null) return;
+    try {
+      const stored = await chrome.storage.local.get(CG_GROUP_REGISTRY_KEY);
+      const entries = parseCgGroupRegistry(stored[CG_GROUP_REGISTRY_KEY]);
+      const next = removeCgGroupEntry(entries, this.groupId);
+      if (next.length !== entries.length) {
+        await chrome.storage.local.set({ [CG_GROUP_REGISTRY_KEY]: next });
+      }
+    } catch { /* see persistRegistryEntry */ }
+  }
+
+  /**
+   * Chrome freezes tabs in collapsed tab groups (verified empirically:
+   * a collapsed-group tab is `frozen: true` within ~90s, its timers and
+   * scripting injections stall until a periodic thaw, and a 3s
+   * setTimeout took 247s). A page holding a Web Lock is not
+   * freeze-eligible, so hold one for the life of each loaded document.
+   * The lock releases automatically on navigation, and waitForTabLoad
+   * re-injects after every load. Best-effort: insecure contexts have no
+   * Web Locks API, and some pages cannot be scripted at all.
+   */
+  private async injectAntiFreezeLock(tabId: number): Promise<void> {
+    try {
+      // Raced against a timeout: scripting into an already-frozen page
+      // never settles, and waitForTabLoad must not hang on this guard.
+      const injection = chrome.scripting.executeScript({
+        target: { tabId },
+        world: 'MAIN',
+        func: () => {
+          const nav = navigator as unknown as {
+            locks?: { request(name: string, callback: () => Promise<never>): Promise<unknown> };
+          };
+          if (!nav.locks) return 'unsupported';
+          const holder = globalThis as Record<string, unknown>;
+          if (holder.__cgAntiFreezeLock) return 'already-held';
+          holder.__cgAntiFreezeLock = true;
+          nav.locks.request('__cg_automation__', () => new Promise<never>(() => {}));
+          return 'held';
+        },
+      });
+      await Promise.race([
+        injection,
+        new Promise((resolve) => setTimeout(resolve, 3000)),
+      ]);
+    } catch { /* page cannot be scripted (e.g. chrome://) — run continues unguarded */ }
   }
 
   async waitForTabLoad(tabId: number, allowedDomains: string[]): Promise<void> {
@@ -51,6 +264,12 @@ export class RealChromeAdapter implements ChromeAdapter {
         // Redirects may land on a different declared domain. Track the final
         // origin so CDP can find the service worker that actually owns the page.
         try { this.targetOrigin = new URL(tab.url!).origin; } catch { this.targetOrigin = null; }
+        await this.injectAntiFreezeLock(tabId);
+        // Lock held (or best-effort attempted): now the group can safely
+        // collapse for the rest of the run.
+        if (this.groupId !== null) {
+          await chrome.tabGroups.update(this.groupId, { collapsed: true }).catch(() => {});
+        }
         if (this.useCdp) await this.attachToServiceWorker();
         return;
       }
@@ -365,14 +584,16 @@ export class RealChromeAdapter implements ChromeAdapter {
   }
 
   /**
-   * Detach debugger/listeners and optionally close the managed tab.
-   * `closeTab` defaults to false for callers that want to leave the tab
-   * open (e.g. for debugging a specific run). service-worker.ts passes
-   * `closeTab: true` unconditionally so tabs opened by connector runs
-   * (Jira/Meetings/TimeTracking/Saba/etc.) always close after the run,
-   * whether it succeeded or failed.
+   * Detach debugger/listeners and settle the run's tab group.
+   * `closeTab` true (successful run): close every managed tab — primary
+   * plus any adopted popups — and the now-empty group disappears with
+   * them. `closeTab` false (failed run): leave the tabs in place,
+   * re-collapse the group so it stays out of the user's way, and mark
+   * the registry entry `kept` so the user can expand it to log in or
+   * inspect what went wrong. service-worker.ts passes the run's ok flag.
    */
-  cleanup(closeTab = false): void {
+  async cleanup(closeTab = false): Promise<void> {
+    this.unregisterTabListeners();
     if (this.cdpEventHandler) {
       chrome.debugger.onEvent.removeListener(this.cdpEventHandler);
       this.cdpEventHandler = null;
@@ -385,9 +606,22 @@ export class RealChromeAdapter implements ChromeAdapter {
       chrome.debugger.detach({ tabId: this.tabId }).catch(() => {});
       this.debuggerAttached = false;
     }
-    if (this.tabId) {
-      if (closeTab) chrome.tabs.remove(this.tabId).catch(() => {});
-      this.tabId = null;
+    // No-op if the runner already removed this run's egress rules.
+    await this.removeEgressRules(this.tabId ?? -1).catch(() => {});
+    const tabIds = [...this.managedTabIds];
+    if (closeTab) {
+      if (tabIds.length > 0) {
+        await chrome.tabs.remove(tabIds).catch(() => {});
+      }
+      await this.dropRegistryEntry();
+    } else if (this.groupId !== null && tabIds.length > 0) {
+      await chrome.tabGroups.update(this.groupId, { collapsed: true }).catch(() => {});
+      await this.persistRegistryEntry('kept');
+    } else {
+      await this.dropRegistryEntry();
     }
+    this.managedTabIds.clear();
+    this.tabId = null;
+    this.groupId = null;
   }
 }

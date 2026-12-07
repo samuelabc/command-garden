@@ -4,7 +4,7 @@ import { join, dirname, resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { DaemonClient, readToken, assertSupportedNode } from '@commandgarden/shared';
+import { DaemonClient, readToken, assertSupportedNode, resolveDaemonBaseUrl } from '@commandgarden/shared';
 import { resolveScript, resolveNodeBinary } from './resolve-script.js';
 import { parseDuration } from './duration.js';
 import type { OutputFormat } from './formatters.js';
@@ -51,7 +51,7 @@ function getNodeBinary(): string {
 const CG_HOME = join(homedir(), '.commandgarden');
 const TOKEN_PATH = join(CG_HOME, 'session-token');
 const CONFIG_PATH = join(CG_HOME, 'config.yaml');
-const BASE_URL = `http://127.0.0.1:9091`;
+const BASE_URL = resolveDaemonBaseUrl(CONFIG_PATH);
 
 function createClient(): DaemonClient {
   const token = readToken(TOKEN_PATH);

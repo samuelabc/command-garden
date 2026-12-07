@@ -91,7 +91,7 @@ node src/daemon/dist/main.js
 node src/app/dist/server/main.js
 ```
 
-The daemon binds to `127.0.0.1:9091` by default and writes a session token to `~/.commandgarden/session-token`. The GUI app server binds to `127.0.0.1:9092` (configurable via `app.port` in config.yaml).
+The daemon binds to `127.0.0.1:9091` by default (configurable via `daemon.port` / `daemon.host` in config.yaml; the CLI and GUI resolve the daemon address from the same file) and writes a session token to `~/.commandgarden/session-token`. The GUI app server binds to `127.0.0.1:9092` (configurable via `app.port` in config.yaml).
 
 ### 2. Load the Chrome Extension
 
@@ -101,6 +101,8 @@ The daemon binds to `127.0.0.1:9091` by default and writes a session token to `~
 4. Select the `src/chrome/dist/` directory
 
 The extension's service worker will connect to the daemon via WebSocket on `ws://127.0.0.1:9091`.
+
+When a connector runs, the extension creates a dedicated tab group (`cg · {site}/{name}`) in your current window and runs the whole connector inside it in the background — the automation tab is never focused and your own tabs and groups are untouched. Successful runs close their group; failed runs leave it collapsed so you can expand it to log in or inspect the page. See `ARCHITECTURE.md` ("Tab-group isolation") for the lifecycle, including the anti-freeze Web Lock and the orphan-group sweep.
 
 ### 3. Verify
 

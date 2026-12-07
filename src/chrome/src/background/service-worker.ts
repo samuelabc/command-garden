@@ -5,7 +5,8 @@ import { PipelineRunner } from '../pipeline/runner.js';
 import type { ApprovalGate } from '../pipeline/runner.js';
 import { RealChromeAdapter } from './chrome-adapter.js';
 import type { ActivityEntry, ApprovalInfo, PopupMessage } from '../popup/popup-types.js';
-import { initFromStorage, handleSetEnabled, buildStatusResponse, clearAllSessionRules } from './service-worker-logic.js';
+import { initFromStorage, handleSetEnabled, buildStatusResponse, clearAllSessionRules, sweepOrphanedCgGroups, sweepOrphanedCgGroupsWithRetry } from './service-worker-logic.js';
+import { CG_GROUP_REGISTRY_KEY, type CgGroupRegistryEntry } from './tab-groups.js';
 
 const DAEMON_URL = 'ws://127.0.0.1:9091/ws/extension';
 const client = new WsClient(DAEMON_URL);
@@ -103,9 +104,10 @@ const sessionRulesCleared = clearAllSessionRules(chrome.declarativeNetRequest);
 
 client.onRequest(async (request: ExtensionRequest) => {
   await sessionRulesCleared;
+  await cgGroupsSwept;
   const useCdp = request.connector.cdp === true;
-  const adapter = new RealChromeAdapter({ useCdp });
   const connectorKey = `${request.connector.site}/${request.connector.name}`;
+  const adapter = new RealChromeAdapter({ useCdp, connectorKey });
   const approvalGate = request.approvalConfig
     ? createApprovalGate(request.id, connectorKey, request.approvalConfig.approvalTimeoutMs)
     : undefined;
@@ -121,7 +123,9 @@ client.onRequest(async (request: ExtensionRequest) => {
       error: err instanceof Error ? err.message : 'Unknown error',
     });
   } finally {
-    adapter.cleanup(true);
+    // Successful runs close their tab group; failed runs keep it
+    // (collapsed) so the user can log in or inspect what went wrong.
+    await adapter.cleanup(ok);
     recentActivity.unshift({
       connector: connectorKey,
       ok,
@@ -171,6 +175,41 @@ if (chrome.idle?.onStateChanged?.addListener) {
 
 chrome.runtime.onStartup.addListener(() => {
   initFromStorage(storageGet, client);
+});
+
+const cgGroupSweepApi = {
+  getRegistry: async () => {
+    const stored = await chrome.storage.local.get(CG_GROUP_REGISTRY_KEY);
+    return (stored[CG_GROUP_REGISTRY_KEY] ?? []) as CgGroupRegistryEntry[];
+  },
+  setRegistry: async (entries: CgGroupRegistryEntry[]) => {
+    await chrome.storage.local.set({ [CG_GROUP_REGISTRY_KEY]: entries });
+  },
+  getLiveGroupIds: async () => {
+    const groups = await chrome.tabGroups.query({});
+    return groups.map((g) => g.id);
+  },
+  getGroupTabIds: async (groupId: number) => {
+    const tabs = await chrome.tabs.query({ groupId });
+    return tabs.map((t) => t.id).filter((id): id is number => typeof id === 'number');
+  },
+  removeTabs: async (tabIds: number[]) => { await chrome.tabs.remove(tabIds); },
+};
+
+// Sweep cg tab groups whose owning run no longer exists. Adapters live
+// only in this worker's memory, so at worker birth a `running` registry
+// entry is always orphaned — its run died with a previous browser
+// session or a previous worker. `kept` failure groups are preserved
+// until their TTL expires, so sweeping at worker birth (awaited before
+// the first request, like the session-rules sweep above) cannot delete
+// a group a user is about to inspect: keeping only happens in cleanup(),
+// which re-registers the entry as `kept` in the current worker.
+const cgGroupsSwept = sweepOrphanedCgGroupsWithRetry(cgGroupSweepApi);
+
+// Browser startup is the common orphan source; run the same sweep there
+// too (a no-op if worker birth already handled it).
+chrome.runtime.onStartup.addListener(() => {
+  void sweepOrphanedCgGroups(cgGroupSweepApi);
 });
 
 initFromStorage(storageGet, client);
